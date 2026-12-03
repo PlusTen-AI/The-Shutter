@@ -4,7 +4,6 @@
 // is warned about (기능 7) and the odd parts are re-encoded by the join. 화 끊기 (off by default): a white flash
 // at each episode break + one file per episode. The film's state lives in projects/<p>/work/films/film.json.
 import { S, t, html, icon, api, act, toast, poll, filesUrl, jobFileUrl, fmtDur, isStopped, failWord } from '../app.js';
-import { sideMenu, VIDEO_MENU } from './wip.js';
 
 const FLASH = 0.25;   // seconds of white at a break
 let root = null, st = null, seqs = [], ui = {};
@@ -120,7 +119,7 @@ function renderOut() {
 }
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(VIDEO_MENU(), '#/video/film')}
+  root.innerHTML = html`<div class="split">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
     <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
   renderSet();

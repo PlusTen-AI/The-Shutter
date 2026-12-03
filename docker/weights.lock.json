@@ -69,15 +69,15 @@
   "size": 1956193000,
   "sha256": "5b9ab5ade15d0775676d01a907268a69a1468dc6033b3b0d3ded5502f3ebb84c"
  },
- "loras/pi_h3_2step_dwd_adapter_int8_convrot.safetensors": {
-  "revision": "4a864589b0fac3d14768f932c930c4dcf1a17b56",
+ "loras/pi_h3_1_5_2step_dwd_adapter_int8_convrot.safetensors": {
+  "revision": "dc5e89e06d898f014f705e6b1108fa5b25f3b396",
   "size": 2192176240,
-  "sha256": "ef98527409eee4eaec8183265f4ee22d265680524237fae7149dbc203e11e739"
+  "sha256": "486ec7a69badeafadc12876c6a45321f83dcbfb55775dd4f222e04657a3a9a5c"
  },
- "loras/pi_h3_4step_dwd_adapter_int8_convrot.safetensors": {
-  "revision": "4a864589b0fac3d14768f932c930c4dcf1a17b56",
+ "loras/pi_h3_1_5_4step_dwd_adapter_int8_convrot.safetensors": {
+  "revision": "dc5e89e06d898f014f705e6b1108fa5b25f3b396",
   "size": 2192176240,
-  "sha256": "a2fa1caae2cd4a12f85cc3eccd2a360fe9dabf430623d47deca619605e96ee6d"
+  "sha256": "107f17aa1b6e4e228f0fdfd7620090546c6b23fdc6a90d515a33dcfff7b7f3a6"
  },
  "text_encoders/gemma4-12b-with-proj-ltx-2.5-comfy-int8-convrot.safetensors": {
   "revision": "49b093a39c19169a8a81721dcc541e07e945232f",

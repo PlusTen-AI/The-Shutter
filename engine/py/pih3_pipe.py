@@ -22,7 +22,9 @@ import models
 from h3_pipe import AUDIO_LATENT_FPS, _center, _sync
 from h3_tok import FPS, H3Tokenizer, _lanczos, token_tags
 
-MAX_RAW_T, FSS = {2: 0.93, 4: 0.96}, 0.6   # pi-Flow Scheduler settings of the author's graph (min_raw_t 0)
+# pi-Flow Scheduler settings (min_raw_t 0): pi-H3 1.5 per the author's README — max_raw_t 1.0 and
+# final_step_size_scale 0.5 for 2 and 4 steps (1.0 used 0.93 / 0.96 and 0.6; the golden runs above were 1.0)
+MAX_RAW_T, FSS = {2: 1.0, 4: 1.0}, 0.5
 
 
 def pi_sigmas(steps, max_raw_t=None, min_raw_t=0.0, fss=FSS, shift=h3.SHIFT_V):

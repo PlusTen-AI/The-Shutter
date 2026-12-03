@@ -6,5 +6,6 @@ export default {
     return inner.mount(el, ctx);
   },
   update() { if (inner && inner.update) return inner.update(); },
+  unsaved() { return inner && inner.unsaved ? inner.unsaved() : null; },
   unmount() { if (inner && inner.unmount) inner.unmount(); inner = null; },
 };

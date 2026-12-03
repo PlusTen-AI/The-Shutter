@@ -4,7 +4,6 @@
 // project library. The sequence lives in projects/<p>/work/sequences/<id>.json, its cuts in work/cuts/<id>.json.
 import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, fmtDur, codeLabel, codeLabelOf, isStopped, failWord, fetchJobs } from '../app.js';
 import { MODELS } from '../models.js';
-import { sideMenu, VIDEO_MENU } from './wip.js';
 import * as C from './cut.js';
 import * as P from '../prod.js';
 
@@ -364,7 +363,7 @@ function renderOut() {
 
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(VIDEO_MENU(), '#/video/seq')}
+  root.innerHTML = html`<div class="split">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
     <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
   renderSet();

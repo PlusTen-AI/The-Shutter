@@ -7,6 +7,7 @@
 #                              server + worker and the UI, others: worker
 #   ./deploy.sh start [tag]    start only what is not running (start.sh: running jobs keep going)
 #   ./deploy.sh down           stop them, workers first, the UI last
+#   ./deploy.sh ui [tag]       restart only the UI container (after a UI-only change: build, then ui — jobs keep going)
 #   ./deploy.sh logs           tail of the container logs
 # Settings in shutter.conf (template shutter.conf.example): nodes, how to reach them, data / models folders, UI address,
 # storage (the main node's folder, or a folder shared from your computer over SMB).
@@ -115,6 +116,8 @@ start)
   if running $MAIN shutter-ui; then echo "UI already running: $(ui_url)"; else start_ui ${2:-$TAG}; fi ;;
 down)
   stop_all; stop_ui ;;
+ui)
+  stop_ui; start_ui ${2:-$TAG} ;;
 logs)
   for n in $NODES; do echo "== $n"; node $n <<'EOF'
 docker ps -aq --filter label=project=shutter --filter name=^shutter\$ | grep -q . && docker logs --tail 30 shutter 2>&1 || echo "(no container)"

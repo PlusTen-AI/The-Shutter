@@ -3,9 +3,8 @@
 // outfit picture) on its own master (char.derive kind outfit) → ● → sheet → 등록 as <code>-<style> (FL01-suit, FL01-2).
 // Two panes (design §11): settings left (all chosen before 시작, never folds), results right (stages shown as 대기 from
 // the start, filled in place). The session lives on the Mac in characters/<code>/session.json until 등록 / 닫기.
-import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, fmtDur, enter, isStopped, unitStopped, failWord, failColor, tOr } from '../app.js';
+import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, fmtDur, enter, isStopped, unitStopped, failWord, failColor, tOr, takeUnsaved, sumBar, editHead, splitCls, clip } from '../app.js';
 import { defaults, cfgFields, cfgInput, cfgOpts, cfgX } from '../models.js';
-import { sideMenu, IMAGE_MENU } from './wip.js';
 
 const EXPR_IDS = ['calm', 'curious', 'tense', 'surprise', 'fear', 'sad', 'resolve', 'relax', 'talk'];
 const SEC = { 1: 19, 4: 111, panel: 20 };   // seconds per image on one node (production, session #10)
@@ -15,12 +14,15 @@ const NOFACE = ['sh_head_side', 'sh_full_side', 'sh_full_back'];
 
 let root = null, st = null, codePreview = '', open = [], meta = {}, detail = {}, autoBusy = false;
 let baseInfo = null, outfits = [];   // an outfit's character (card, master) · a character's outfits (wardrobe)
-let ui = { adv: false, en: false, enText: '', redo: false, redoText: '', askClose: false, askStop: false, upload: false, voiceUp: false };
+let listChars = [];   // 목록: the registered characters (outfits sit in their character's wardrobe)
+const freshUi = (view) => ({ view: view || 'list', adv: false, en: false, enText: '', redo: false, redoText: '', askClose: false, askStop: false, askReg: false, expr: false, panelEdit: null, upload: false, voiceUp: false, inEdit: false });
+let ui = freshUi();
 
 function fresh() {
   const d = defaults('qi21');
-  return { code: null, gender: 'F', rank: 'L', start: 'card', photo: null, card: {}, mode: 'all',
-    cands: d.cands, seed: 1, seedFixed: d.seedFixed, steps: d.steps, mp: d.mp, autoRetry: d.autoRetry, cfg: d.cfg, neg: d.neg,
+  return { code: null, gender: 'F', rank: 'L', start: 'photo', photo: null,   // a photo first (session #21)
+    photoRel: null, card: {}, mode: 'all',
+    cands: 4, seed: 1, seedFixed: d.seedFixed, steps: d.steps, mp: d.mp, autoRetry: d.autoRetry, cfg: d.cfg, neg: d.neg,   // cands: 4 to choose from (session #21)
     expr: { on: true, ids: ['calm', 'surprise', 'sad', 'talk'], strength: 1, custom: [] },   // custom: [{id, text}] (기능 12)
     masterJobs: [], base: null, saved: [], sheetJob: null, sheetBase: null, sheetExpr: null, oldSheetJobs: [],
     cardAt: null, prompt: null, registered: null, of: null, outfitStyle: '', outfitImage: null };
@@ -33,7 +35,7 @@ const active = (j) => j && (j.state === 'pending' || j.state === 'running');
 const sessionJobs = () => [...st.masterJobs, st.sheetJob].filter(Boolean);
 const running = () => sessionJobs().some((id) => active(job(id)));
 const started = () => !!st.code && (st.masterJobs.length > 0 || !!st.registered);
-const cardKey = () => JSON.stringify([st.start, st.photo, CARD_KEYS.map((k) => (st.card[k] || '').trim())]
+const cardKey = () => JSON.stringify([st.start, st.photo, CARD_KEYS.map((k) => ['name', 'extra'].includes(k) ? '' : (st.card[k] || '').trim())]
   .concat(st.of ? [st.outfitImage && st.outfitImage.rel] : []));
 const dirty = () => started() && st.cardAt !== null && st.cardAt !== cardKey();
 const customs = () => (st.expr.custom || []).filter((x) => /^[a-z0-9]+(_[a-z0-9]+)*$/.test(x.id || '') && (x.text || '').trim() && !EXPR_IDS.includes(x.id));
@@ -41,7 +43,7 @@ const exprKey = () => JSON.stringify(st.expr.on ? [st.expr.ids.slice().sort(), s
 const sameRef = (a, b) => !!a && !!b && a.job === b.job && a.name === b.name && a.registered === b.registered;
 
 function candidates() {
-  const out = [];
+  const out = [], rest = [];
   if (st.registered) out.push({ registered: st.registered, url: filesUrl(`characters/${st.code}/${st.registered}`), seed: '', check: null });
   for (const id of st.masterJobs) {
     const j = job(id);
@@ -49,13 +51,21 @@ function candidates() {
     const m = meta[id] || {};
     for (const f of j.files.filter((x) => x.name.endsWith('.png') && x.synced)) {
       const mm = m[f.name] || {};
-      out.push({ job: id, name: f.name, url: jobFileUrl(j, f.name), seed: mm.seed, check: checkOf(mm) });
+      const sim = Array.isArray(mm.face_sim) && mm.face_sim.length ? mm.face_sim[mm.face_sim.length - 1] : null;
+      out.push({ job: id, name: f.name, url: jobFileUrl(j, f.name), seed: mm.seed, sim, check: checkOf(mm) });
     }
     const left = j.count.pending + j.count.running;
-    for (let k = 0; k < left; k++) out.push({ pending: true, job: id });
-    for (let k = 0; k < j.count.failed; k++) out.push({ failed: true, stopped: isStopped(j), job: id });
+    for (let k = 0; k < left; k++) rest.push({ pending: true, job: id });
+    for (let k = 0; k < j.count.failed; k++) rest.push({ failed: true, stopped: isStopped(j), job: id });
   }
-  return out;
+  // photo start: ranked by similarity to the photo, the best marked — no pass line (session #21: a master straightened
+  // from a turned photo scores lower against that photo by nature; tests/char 01~03)
+  const made = out.filter((c) => !c.registered);
+  if (made.some((c) => c.sim != null)) {
+    made.sort((a, b) => (b.sim ?? -1) - (a.sim ?? -1));
+    made.forEach((c, i) => { if (c.sim != null) c.check = { cls: i ? '' : 'ok', label: t(i ? 'ch.faceN' : 'ch.faceBest', { sim: c.sim.toFixed(2) }), tip: t('ch.faceTipPhoto', { sim: c.sim.toFixed(2) }) }; });
+  }
+  return out.filter((c) => c.registered).concat(made, rest);
 }
 
 // check dot: face (photo start / panels) or body (card master: ankles must not show; full panels: leg ratio)
@@ -94,6 +104,24 @@ function stageOf(kind) {   // 'm' | 's' | 'e' → { state: wait|run|done|failed|
   return { state: 'done' };
 }
 
+// the other characters in progress, and a new one while this one runs (session #21: the screen held one character and
+// only a reload gave an empty one)
+const others = (resumable) => resumable.length || started() ? html`<div class="row" style="gap: 6px">
+  ${resumable.length ? html`<span class="sub">${t('ch.inProgress')}</span>` : ''}
+  ${resumable.map((c) => html`<a class="chip" href="#/image/character?code=${c}" style="display: inline-flex; align-items: center; text-decoration: none">${c}</a>`)}
+  ${started() ? html`<button type="button" class="chip" data-act="newChar">${icon('plus', 12)} ${t('ch.new')}</button>` : ''}</div>` : '';
+
+// ✎ on a sheet / expression panel: its sentence to edit, then only that panel again (the sheet is put together again)
+const panelEditor = () => ui.panelEdit ? html`<div class="col" style="gap: 8px; margin-top: 14px; padding: 12px; background: var(--bg2); border: 1px solid #2E3A50; border-radius: 10px">
+  <span class="lbl">${t('ch.panelEditTitle', { name: tOr('pn.' + ui.panelEdit.kind, ui.panelEdit.kind.replace(/^ex_/, '')) })}</span>
+  <textarea class="in mono" rows="6" data-panel-text style="font-size: 12px">${ui.panelEdit.text}</textarea>
+  <div class="row" style="gap: 8px; justify-content: flex-end"><button type="button" class="btn ghost" data-act="panelNo">${t('common.cancel')}</button>
+    <button type="button" class="btn p" data-act="panelGo">${t('ch.panelGo')}</button></div></div>` : '';
+
+// came from 인물 교체: where it goes after 등록, and the way back without it
+const backNote = () => st.back ? html`<div class="row" style="gap: 8px"><span class="sub">${t('ch.fromSwap', { n: st.back.p + 1 })}</span>
+  <a class="btn add" href="#/swap">${t('ch.toSwap')}</a></div>` : '';
+
 // ---- persistence ----
 async function save() {
   if (st.code) await act(() => api('/api/session', { code: st.code, session: st }));
@@ -101,7 +129,7 @@ async function save() {
 
 // ---- actions ----
 function masterOptions(more) {
-  const o = { count: st.cands, steps: st.steps, mp: st.mp, retries: st.autoRetry ? 3 : 0, body_retries: st.autoRetry ? 2 : 0, ...cfgOpts(st) };
+  const o = { count: st.cands, steps: st.steps, mp: st.mp, retries: st.autoRetry && st.start !== 'photo' ? 3 : 0, body_retries: st.autoRetry ? 2 : 0, ...cfgOpts(st) };
   if (st.seedFixed || more) o.seed = st.seed + candidates().filter((c) => !c.registered).length;
   if (st.prompt) o.prompt = st.prompt;
   return o;
@@ -137,6 +165,7 @@ async function start() {
   const ok = await act(async () => {
     if (!st.code) st.code = (await api(st.of ? `/api/nextcode?of=${st.of}&style=${encodeURIComponent(st.outfitStyle)}` :
       `/api/nextcode?g=${st.gender}&r=${st.rank}`)).code;
+    if (root) history.replaceState(null, '', '#/image/character?code=' + encodeURIComponent(st.code));   // a reload opens it again
     await saveCard();
     st.cardAt = cardKey();
     st.base = null;
@@ -160,7 +189,7 @@ async function rerunCard() {   // card changed after start: new candidates from 
 
 // all mode: once the candidates are in, the first passing one becomes ● and the sheet starts by itself
 async function auto() {
-  if (autoBusy || !started() || st.mode !== 'all' || running()) return;
+  if (autoBusy || !started() || st.mode !== 'all' || st.halted || running()) return;
   if (!st.base && !st.sheetJob) {
     const cs = candidates().filter((c) => c.url && !c.registered);
     if (!cs.length) return;
@@ -183,72 +212,78 @@ function field(k, label, ph, full) {
   return html`<label class="field" style="${full ? 'grid-column: 1 / -1' : ''}">${label}
     <input class="in" type="text" data-card="${k}" value="${st.card[k] || ''}" placeholder="${ph}"></label>`;
 }
+function area(k, label, ph, rows, note) {   // a multi-line card field (session #21: one-line fields were too small)
+  return html`<label class="field"><span>${label}${note ? html` <span class="sub">${note}</span>` : ''}</span>
+    <textarea class="in" data-card="${k}" placeholder="${ph}">${st.card[k] || ''}</textarea></label>`;
+}
+// 고급: everything a first-time user does not need (session #21 — model, size, seed, steps, the written prompt)
+function advBlock() {
+  return html`<div class="sec">
+    <button type="button" class="btn ghost" data-act="adv" aria-expanded="${ui.adv}" style="align-self: flex-start; min-height: 32px; padding: 0 10px">${t('ch.adv')} ${icon('down', 12)}</button>
+    ${ui.adv ? html`<div class="col" style="gap: 12px; padding: 12px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px">
+      <label class="tog"><input type="checkbox" data-flag="pick" ${st.mode === 'step' ? 'checked' : ''}>${t('ch.pickSelf')}</label>
+      <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}</div>
+      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px">
+        <label class="field">${t('def.mp')}<select class="in" data-num="mp"><option value="4" ${st.mp == 4 ? 'selected' : ''}>${t('def.mp.4')}</option><option value="1" ${st.mp == 1 ? 'selected' : ''}>${t('def.mp.1')}</option></select></label>
+        <label class="field">${t('ch.seed')}<input class="in mono" data-num="seed" inputmode="numeric" value="${st.seed}"></label>
+        <label class="field">${t('def.steps')}<input class="in mono" data-num="steps" inputmode="numeric" value="${st.steps}"></label>
+        ${cfgFields(st)}</div>
+      <label class="tog"><input type="checkbox" data-flag="seedFixed" ${st.seedFixed ? 'checked' : ''}>${t('def.seedFixed')}</label>
+      <label class="tog"><input type="checkbox" data-flag="autoRetry" ${st.autoRetry ? 'checked' : ''}>${t('def.autoRetry')}</label>
+      <button type="button" class="btn ghost" data-act="en" aria-expanded="${ui.en}" style="align-self: flex-start; min-height: 30px; padding: 0 8px; font-size: 12px">${t('ch.english')}</button>
+      ${ui.en ? html`<div class="col" style="gap: 6px">
+        <textarea class="in mono" rows="10" data-en style="font-size: 12px">${st.prompt || ui.enText}</textarea>
+        <div class="row" style="justify-content: space-between"><span class="sub">${st.prompt ? t('ch.enEdited') : t('ch.enFromCard')}</span>
+          ${st.prompt ? html`<button type="button" class="ib m" data-act="enReset" aria-label="${t('ch.enReset')}" title="${t('ch.enReset')}">${icon('redo')}</button>` : ''}</div></div>` : ''}
+    </div>` : ''}</div>`;
+}
+// 표정: the chosen ones in one line, opened to change (session #21: the chips filled the form)
+function exprBlock() {
+  const names = st.expr.on ? st.expr.ids.map((id) => t('ex.' + id)).concat(customs().map((x) => x.id)) : [];
+  return html`<div class="sec">
+    <div class="row" style="gap: 10px"><h2 class="h3">${t('ch.exprTitle')}</h2>
+      <span class="sub grow">${st.expr.on ? names.join(' · ') : t('ch.exprOff')}</span>
+      <button type="button" class="btn ghost" data-act="exprOpen" aria-expanded="${!!ui.expr}" style="min-height: 30px; padding: 0 10px">${ui.expr ? t('ch.fold') : t('ch.change')}</button></div>
+    ${ui.expr ? html`<label class="tog"><input type="checkbox" data-flag="expr" ${st.expr.on ? 'checked' : ''}>${t('ch.exprOn')}</label>
+      ${st.expr.on ? html`<div class="row" role="group" aria-label="${t('ch.exprPick')}" style="gap: 6px">${EXPR_IDS.map((id) => html`
+        <button type="button" class="chip" data-act="expr" data-v="${id}" aria-pressed="${st.expr.ids.includes(id)}">${t('ex.' + id)}</button>`)}</div>
+        <div class="row" style="gap: 10px"><span class="lbl">${t('ch.strength')}</span>${seg('strength', [[0, t('ch.s0')], [1, t('ch.s1')], [2, t('ch.s2')]], st.expr.strength, t('ch.strength'))}</div>
+        ${customRows()}` : ''}` : ''}</div>`;
+}
 function renderSet() {
   const el = root.querySelector('[data-set]');
   const locked = !!st.code;   // gender and rank make the code: fixed after 시작
   const resumable = open.filter((c) => c !== st.code);
   if (st.of) return renderOutfitSet(el, resumable);
+  const inputing = !started();
   el.innerHTML = html`
-    <div>
-      <div class="lbl">${t('ch.crumb')}</div>
-      <h1 class="h1">${st.card.name || (st.code ? '' : t('ch.new'))} <span class="mono" style="font-weight: ${st.card.name || !st.code ? 400 : 600}; color: ${st.card.name || !st.code ? 'var(--fg3)' : 'var(--fg)'}">${st.code || codePreview}${st.code ? '' : ' · ' + t('ch.auto')}</span></h1><p class="lead">${t('lead.character')}</p>
-    </div>
-    ${!started() && resumable.length ? html`<div class="row" style="gap: 6px"><span class="sub">${t('ch.inProgress')}</span>
-      ${resumable.map((c) => html`<a class="chip" href="#/image/character?code=${c}" style="display: inline-flex; align-items: center; text-decoration: none">${c}</a>`)}</div>` : ''}
-    <div class="col" style="gap: 6px">
-      ${seg('mode', [['all', t('ch.modeAll')], ['step', t('ch.modeStep')]], st.mode, t('ch.mode'))}
-      <span class="sub">${st.mode === 'all' ? t('ch.modeAllHint') : t('ch.modeStepHint')}</span></div>
-
-    ${st.registered ? wardrobe() : ''}
-    ${st.registered ? voiceBlock() : ''}
+    ${inputing ? html`<div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px">
+      <div><h1 class="h1">${st.card.name || (st.code ? st.code : t('ch.new'))}</h1>
+        <p class="lead">${t('lead.character2')}</p></div>
+      <div class="topact" data-actions></div></div>
+    ${backNote()}
+    ${others(resumable)}` : editHead()}
     <div class="sec">
-      <div class="row" style="gap: 10px"><h2 class="h3">${t('ch.card')}</h2>
-        ${seg('start', [['card', t('ch.fromCard')], ['photo', t('ch.fromPhoto')]], st.start, t('ch.startHow'), !!st.registered)}
-        <div class="grow"></div>
-        <button type="button" class="btn ghost" data-act="en" aria-expanded="${ui.en}" style="min-height: 30px; padding: 0 8px; font-size: 12px; color: var(--blue)">${t('ch.english')}</button></div>
-      ${ui.en ? html`<div class="col" style="gap: 6px; padding: 12px; background: var(--bg2); border: 1px solid #2E3A50; border-radius: 10px">
-        <textarea class="in mono" rows="8" data-en style="font-size: 12px">${st.prompt || ui.enText}</textarea>
-        <div class="row" style="justify-content: space-between"><span class="sub">${st.prompt ? t('ch.enEdited') : t('ch.enFromCard')}</span>
-          ${st.prompt ? html`<button type="button" class="ib m" data-act="enReset" aria-label="${t('ch.enReset')}" title="${t('ch.enReset')}">${icon('redo')}</button>` : ''}</div></div>` : ''}
-      ${st.start === 'photo' ? html`<div class="row" style="gap: 10px">
-        <label class="ph" style="width: 96px; height: 128px; display: flex; align-items: center; justify-content: center; cursor: pointer" title="${t('ch.photo')}">
-          ${st.photo ? html`<span class="sub" style="text-align: center">${t('ch.photoIn')}<br>${st.photo.slice(0, 8)}</span>` : html`<span class="sub">${ui.upload ? t('common.loading') : t('ch.photo')}</span>`}
-          <input type="file" accept="image/*" data-photo hidden></label>
-        <span class="sub grow">${t('ch.photoNote')}</span></div>` : ''}
-      <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px">
-        ${field('name', t('card.name'), t('ch.ph.name'))}
-        <div class="field">${t('ch.code')}<span class="mono" style="min-height: 40px; display: flex; align-items: center; color: var(--fg)">${st.code || codePreview + ' · ' + t('ch.auto')}</span></div>
-        <div class="row" style="grid-column: 1 / -1; gap: 12px; flex-wrap: nowrap; align-items: flex-start">
-          <div class="field">${t('ch.gender')}${seg('gender', [['F', t('ch.female')], ['M', t('ch.male')]], st.gender, t('ch.gender'), locked)}</div>
-          <div class="field grow">${t('ch.rank')}${seg('rank', [['L', t('ch.lead')], ['S', t('ch.support')], ['E', t('ch.extraRank')]], st.rank, t('ch.rank'), locked, 'fill')}</div></div>
-        ${field('age', t('card.age'), '24')}
-        ${field('extra', t('ch.extra'), t('ch.ph.extra'))}
-        ${st.start === 'card' ? [field('face', t('card.face'), t('ch.ph.face'), 1), field('hair', t('card.hair'), t('ch.ph.hair'), 1), field('body', t('card.body'), t('ch.ph.body'), 1)] : ''}
-        <label class="field" style="grid-column: 1 / -1"><span>${t('card.clothing')} <span class="sub">${st.start === 'photo' ? t('ch.clothingPhoto') : t('ch.clothingNote')}</span></span>
-          <input class="in" type="text" data-card="clothing" value="${st.card.clothing || ''}" placeholder="${t('ch.ph.clothing')}"></label>
-      </div></div>
-
-    <div class="sec">
-      <div class="row" style="gap: 10px"><h2 class="h3">${t('ch.master')}</h2><span class="sub mono">Qwen-Image 2.1 · ${st.mp}MP</span><div class="grow"></div>
-        <button type="button" class="ib m" data-act="adv" aria-expanded="${ui.adv}" aria-label="${t('ch.adv')}" title="${t('ch.adv')}">${icon('sliders')}</button></div>
-      <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}<span class="sub">${t('ch.candsNote')}</span></div>
-      ${ui.adv ? html`<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 12px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px">
-        <label class="field">${t('def.mp')}<select class="in" data-num="mp"><option value="4" ${st.mp == 4 ? 'selected' : ''}>${t('def.mp.4')}</option><option value="1" ${st.mp == 1 ? 'selected' : ''}>${t('def.mp.1')}</option></select></label>
-        <label class="field">${t('ch.seed')}<input class="in mono" data-num="seed" inputmode="numeric" value="${st.seed}"></label>
-        <label class="field">${t('def.steps')}<input class="in mono" data-num="steps" inputmode="numeric" value="${st.steps}"></label>
-        ${cfgFields(st)}
-        <label class="tog" style="grid-column: 1 / -1"><input type="checkbox" data-flag="seedFixed" ${st.seedFixed ? 'checked' : ''}>${t('def.seedFixed')}</label>
-        <label class="tog" style="grid-column: 1 / -1"><input type="checkbox" data-flag="autoRetry" ${st.autoRetry ? 'checked' : ''}>${t('def.autoRetry')}</label></div>` : ''}</div>
-
-    <div class="sec"><div class="row" style="gap: 10px"><h2 class="h3">${t('ch.sheet')}</h2><span class="sub">${t('ch.sheetNote')}</span></div></div>
-
-    <div class="sec">
-      <div class="row" style="gap: 10px"><label class="tog" style="font-weight: 600; min-height: 30px"><input type="checkbox" data-flag="expr" ${st.expr.on ? 'checked' : ''}>${t('ch.exprOn')}</label>
-        <span class="sub">${t('ch.exprNote')}</span></div>
-      ${st.expr.on ? html`<div class="row" role="group" aria-label="${t('ch.exprPick')}" style="gap: 6px">${EXPR_IDS.map((id) => html`
-        <button type="button" class="chip" data-act="expr" data-v="${id}" aria-pressed="${st.expr.ids.includes(id)}">${t('ex.' + id)}</button>`)}</div>
-        <div class="row" style="gap: 10px"><span class="lbl">${t('ch.strength')}</span>${seg('strength', [[0, t('ch.s0')], [1, t('ch.s1')], [2, t('ch.s2')]], st.expr.strength, t('ch.strength'))}</div>
-        ${customRows()}` : ''}</div>
+      <div class="row" style="gap: 10px"><h2 class="h3">${t('ch.startHow')}</h2>
+        ${seg('start', [['photo', t('ch.fromPhoto2')], ['card', t('ch.fromCard2')]], st.start, t('ch.startHow'), started() || !!st.registered)}</div>
+      <div class="${inputing ? 'row' : 'col'}" style="gap: ${inputing ? 20 : 14}px; align-items: flex-start; flex-wrap: nowrap">
+        ${st.start === 'photo' ? html`<div class="col" style="gap: 8px; flex: 0 0 auto; width: ${inputing ? 220 : 150}px">
+          <label class="ph" style="width: ${inputing ? 220 : 150}px; height: ${inputing ? 293 : 200}px; display: flex; align-items: center; justify-content: center; cursor: pointer" title="${t('ch.photo')}">
+            ${st.photoRel ? html`<img src="${filesUrl(st.photoRel)}" alt="${t('ch.photoIn')}">` :
+              st.photo ? html`<span class="sub" style="text-align: center">${t('ch.photoIn')}</span>` :
+              html`<span class="col sub" style="align-items: center; gap: 6px">${icon('up', 18)}${ui.upload ? t('common.loading') : t('ch.photo')}</span>`}
+            <input type="file" accept="image/*" data-photo hidden></label>
+          <span class="sub" style="font-size: 12px">${t('ch.photoNote2')}</span></div>` : ''}
+        <div class="col grow" style="gap: 14px; min-width: 0; align-self: stretch">
+          <div class="row" style="gap: 12px; align-items: flex-end">
+            <div class="field">${t('ch.gender')}${seg('gender', [['F', t('ch.female')], ['M', t('ch.male')]], st.gender, t('ch.gender'), locked)}</div>
+            <div class="field">${t('ch.rank')}${seg('rank', [['L', t('ch.lead')], ['S', t('ch.support')], ['E', t('ch.extraRank')]], st.rank, t('ch.rank'), locked)}</div>
+            <label class="field" style="width: 90px">${t('card.age')}<input class="in" type="text" inputmode="numeric" data-card="age" value="${st.card.age || ''}" placeholder="24"></label></div>
+          ${st.start === 'card' ? html`${area('face', t('card.face'), t('ch.ph.face'), 2)}${area('hair', t('card.hair'), t('ch.ph.hair'), 2)}` : ''}
+          ${area('clothing', t('ch.clothes2'), t('ch.ph.clothing'), 3, t('ch.clothesNote2'))}
+          ${area('body', t('ch.body2'), t('ch.ph.body2'), 3)}</div></div></div>
+    ${exprBlock()}
+    ${advBlock()}
 `.__raw;
   renderActions();
 }
@@ -256,15 +291,15 @@ function renderSet() {
 // a registered character's outfits: open one, or + a new one
 function wardrobe() {
   const tile = (code, label, master, cur) => html`<a href="#/image/character?code=${code}" class="col" title="${code}"
-    style="gap: 4px; width: 72px; padding: 4px; text-decoration: none; border: 1px solid ${cur ? 'var(--blue-line)' : '#2A2A30'}; border-radius: 8px; color: var(--fg3)">
+    style="gap: 4px; width: 96px; padding: 4px; text-decoration: none; border: 1px solid ${cur ? 'var(--blue-line)' : '#2A2A30'}; border-radius: 8px; color: var(--fg3)">
     <div class="ph" style="width: 100%; aspect-ratio: 3 / 4">${master ? html`<img src="${filesUrl(`characters/${code}/${master}`)}" alt="" loading="lazy">` : ''}</div>
     <span style="font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${label}</span></a>`;
-  return html`<div class="sec">
-    <div class="row" style="gap: 4px 10px"><h2 class="h3">${t('ch.wardrobe')}</h2><span class="sub">${t('ch.wardrobeNote')}</span></div>
-    <div class="row" style="gap: 8px; align-items: flex-start">
+  return html`<section class="card col" style="gap: 12px">
+    <div class="row" style="gap: 4px 10px"><h2 class="h2">${t('ch.wardrobe')}</h2><span class="sub">${t('ch.wardrobeNote')}</span></div>
+    <div class="row" style="gap: 10px; align-items: flex-start">
       ${tile(st.code, t('ch.outfitBase'), st.registered, true)}
       ${outfits.map((o) => tile(o.code, o.code.slice(st.code.length + 1), o.master, false))}
-      <a class="slot" href="#/image/character?code=${st.code}&outfit=new" title="${t('ch.addOutfit')}" style="width: 72px; aspect-ratio: 3 / 4; text-decoration: none">${icon('plus', 16)}<span>${t('ch.addOutfitShort')}</span></a></div></div>`;
+      <a class="slot" href="#/image/character?code=${st.code}&outfit=new" title="${t('ch.addOutfit')}" style="width: 96px; aspect-ratio: 3 / 4; text-decoration: none">${icon('plus', 16)}<span>${t('ch.addOutfitShort')}</span></a></div></section>`;
 }
 
 // 목소리 (기능 17): the character's reference voice — the voice in words (card) + a line → Qwen3-TTS candidates → ●
@@ -272,7 +307,7 @@ function wardrobe() {
 // Dialogue cuts are converted to the newest one.
 const VOICE_LINE = '안녕하세요. 오늘도 잘 부탁드립니다. 정말 그렇게 생각하세요?';
 function voiceBlock() {
-  return html`<div class="sec" data-voiceblk>${voiceInner()}</div>`;
+  return html`<section class="card col" data-voiceblk style="gap: 12px">${voiceInner()}</section>`;
 }
 function renderVoice() {   // the block alone, on every poll (candidates come in) — not while typing in it
   const el = root && root.querySelector('[data-voiceblk]');
@@ -287,7 +322,7 @@ function voiceInner() {
   });
   const reg = (st.voices || []).slice(-1)[0];
   return html`
-    <div class="row" style="gap: 4px 10px"><h2 class="h3">${t('ch.voice')}</h2><span class="sub">${t('ch.voiceNote')}</span></div>
+    <div class="row" style="gap: 4px 10px"><h2 class="h2">${t('ch.voice')}</h2><span class="sub">${t('ch.voiceNote')}</span></div>
     ${reg ? html`<div class="row" style="gap: 8px"><span class="chip mono">${reg}</span><audio controls preload="none" src="${filesUrl(`characters/${st.code}/${reg}`)}" style="height: 32px"></audio></div>` :
       html`<span class="sub">${t('ch.voiceNone')}</span>`}
     <label class="field">${t('ch.voiceText')}<input class="in" type="text" data-voice="text" value="${st.voiceText || ''}" placeholder="${t('ch.ph.voice')}"></label>
@@ -302,59 +337,36 @@ function voiceInner() {
         <button type="button" class="btn ghost" data-act="voicePick" data-job="${c.j.id}" data-name="${c.name}" style="min-height: 30px">● ${t('ch.voicePick')}</button></div>`)}</div>` : ''}`;
 }
 
-// an outfit's left pane: whose outfit, its style (file name), the new clothes and / or a picture of them
+// an outfit's input (session #22: the character screen's layout — before 시작 the form, after it the summary line):
+// whose outfit, its style (file name), the new clothes and / or a picture of them; expressions and 고급 as for a character
 function renderOutfitSet(el, resumable) {
   const locked = !!st.code;
   const who = baseInfo && baseInfo.card ? (baseInfo.card.name || st.of) : st.of;
+  const inputing = !started();
+  const w = inputing ? 200 : 120;
   el.innerHTML = html`
-    <div>
-      <div class="lbl">${t('ch.crumb')} · ${t('ch.wardrobe')}</div>
-      <h1 class="h1">${who} · ${st.code ? st.code.slice(st.of.length + 1) : t('ch.newOutfit')} <span class="mono" style="font-weight: 400; color: var(--fg3)" data-outfit-code>${outfitCode()}</span></h1>
-      <p class="lead">${t('lead.outfit')}</p></div>
-    ${!started() && resumable.length ? html`<div class="row" style="gap: 6px"><span class="sub">${t('ch.inProgress')}</span>
-      ${resumable.map((c) => html`<a class="chip" href="#/image/character?code=${c}" style="display: inline-flex; align-items: center; text-decoration: none">${c}</a>`)}</div>` : ''}
-    <div class="col" style="gap: 6px">
-      ${seg('mode', [['all', t('ch.modeAll')], ['step', t('ch.modeStep')]], st.mode, t('ch.mode'))}
-      <span class="sub">${st.mode === 'all' ? t('ch.modeAllHint') : t('ch.modeStepHint')}</span></div>
-
+    ${inputing ? html`<div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px">
+      <div><h1 class="h1">${who} · ${t('ch.newOutfit')}</h1><p class="lead">${t('lead.outfit')}</p></div>
+      <div class="topact" data-actions></div></div>
+    ${backNote()}
+    ${others(resumable)}` : editHead()}
     <div class="sec">
-      <div class="row" style="gap: 10px"><h2 class="h3">${t('ch.outfit')}</h2><div class="grow"></div>
-        <button type="button" class="btn ghost" data-act="en" aria-expanded="${ui.en}" style="min-height: 30px; padding: 0 8px; font-size: 12px; color: var(--blue)">${t('ch.english')}</button></div>
-      ${ui.en ? html`<div class="col" style="gap: 6px; padding: 12px; background: var(--bg2); border: 1px solid #2E3A50; border-radius: 10px">
-        <textarea class="in mono" rows="8" data-en style="font-size: 12px">${st.prompt || ui.enText}</textarea>
-        <div class="row" style="justify-content: space-between"><span class="sub">${st.prompt ? t('ch.enEdited') : t('ch.enFromCard')}</span>
-          ${st.prompt ? html`<button type="button" class="ib m" data-act="enReset" aria-label="${t('ch.enReset')}" title="${t('ch.enReset')}">${icon('redo')}</button>` : ''}</div></div>` : ''}
-      <div class="row" style="gap: 10px; flex-wrap: nowrap; align-items: center">
-        <div class="ph" style="width: 56px; height: 75px; flex: 0 0 auto">${baseInfo && baseInfo.master ? html`<img src="${filesUrl(`characters/${st.of}/${baseInfo.master}`)}" alt="">` : ''}</div>
-        <span class="sub">${t('ch.outfitOf', { code: st.of })}</span></div>
-      <label class="field">${t('ch.style')}<input class="in mono" data-style value="${st.outfitStyle}" placeholder="${t('ch.stylePh')}" ${locked ? 'disabled' : ''}></label>
-      <label class="field"><span>${t('ch.outfitCloth')} <span class="sub">${t('ch.outfitClothNote')}</span></span>
-        <textarea class="in" rows="3" data-card="clothing" placeholder="${t('ch.ph.clothing')}">${st.card.clothing || ''}</textarea></label>
-      <div class="field"><span>${t('ch.outfitPic')} <span class="sub">${t('ch.outfitPicNote')}</span></span>
-        ${st.outfitImage ? html`<div class="ph" style="width: 96px; height: 128px"><img src="${filesUrl(st.outfitImage.rel)}" alt="${st.outfitImage.name}" style="object-fit: contain">
-            <button type="button" class="ib" data-act="clearOutfitPic" aria-label="${t('vg.remove')}" title="${t('vg.remove')}" style="position: absolute; right: 3px; top: 3px; width: 24px; height: 24px; background: #16161AE6">${icon('x', 12)}</button></div>` :
-          html`<label class="slot" style="width: 96px; height: 128px; cursor: pointer">${icon('up', 16)}<span>${ui.upload ? t('common.loading') : t('vg.upload')}</span>
-            <input type="file" accept="image/*" data-outfitpic hidden></label>`}</div></div>
-
-    <div class="sec">
-      <div class="row" style="gap: 10px"><h2 class="h3">${t('ch.master')}</h2><span class="sub mono">Qwen-Image 2.1 · ${st.mp}MP</span><div class="grow"></div>
-        <button type="button" class="ib m" data-act="adv" aria-expanded="${ui.adv}" aria-label="${t('ch.adv')}" title="${t('ch.adv')}">${icon('sliders')}</button></div>
-      <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}<span class="sub">${t('ch.candsNote')}</span></div>
-      ${ui.adv ? html`<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 12px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px">
-        <label class="field">${t('ch.seed')}<input class="in mono" data-num="seed" inputmode="numeric" value="${st.seed}"></label>
-        <label class="field">${t('def.steps')}<input class="in mono" data-num="steps" inputmode="numeric" value="${st.steps}"></label>
-        ${cfgFields(st)}
-        <label class="tog" style="grid-column: 1 / -1"><input type="checkbox" data-flag="autoRetry" ${st.autoRetry ? 'checked' : ''}>${t('def.autoRetry')}</label></div>` : ''}</div>
-
-    <div class="sec"><div class="row" style="gap: 10px"><h2 class="h3">${t('ch.sheet')}</h2><span class="sub">${t('ch.sheetNote')}</span></div></div>
-
-    <div class="sec">
-      <div class="row" style="gap: 10px"><label class="tog" style="font-weight: 600; min-height: 30px"><input type="checkbox" data-flag="expr" ${st.expr.on ? 'checked' : ''}>${t('ch.exprOn')}</label>
-        <span class="sub">${t('ch.exprNote')}</span></div>
-      ${st.expr.on ? html`<div class="row" role="group" aria-label="${t('ch.exprPick')}" style="gap: 6px">${EXPR_IDS.map((id) => html`
-        <button type="button" class="chip" data-act="expr" data-v="${id}" aria-pressed="${st.expr.ids.includes(id)}">${t('ex.' + id)}</button>`)}</div>
-        <div class="row" style="gap: 10px"><span class="lbl">${t('ch.strength')}</span>${seg('strength', [[0, t('ch.s0')], [1, t('ch.s1')], [2, t('ch.s2')]], st.expr.strength, t('ch.strength'))}</div>
-        ${customRows()}` : ''}</div>
+      <div class="${inputing ? 'row' : 'col'}" style="gap: ${inputing ? 20 : 14}px; align-items: flex-start; flex-wrap: nowrap">
+        <div class="col" style="gap: 8px; flex: 0 0 auto; width: ${w}px">
+          <div class="ph" style="width: ${w}px; aspect-ratio: 2 / 3">${baseInfo && baseInfo.master ? html`<img src="${filesUrl(`characters/${st.of}/${baseInfo.master}`)}" alt="">` : ''}</div>
+          <span class="sub" style="font-size: 12px">${t('ch.outfitOf', { code: st.of })}</span></div>
+        <div class="col grow" style="gap: 14px; min-width: 0">
+          <label class="field">${t('ch.style')}<input class="in mono" data-style value="${st.outfitStyle}" placeholder="${t('ch.stylePh')}" ${locked ? 'disabled' : ''}>
+            <span class="sub mono" data-outfit-code>${outfitCode()}</span></label>
+          <label class="field"><span>${t('ch.outfitCloth')} <span class="sub">${t('ch.outfitClothNote')}</span></span>
+            <textarea class="in" data-card="clothing" placeholder="${t('ch.ph.clothing')}">${st.card.clothing || ''}</textarea></label>
+          <div class="field"><span>${t('ch.outfitPic')} <span class="sub">${t('ch.outfitPicNote')}</span></span>
+            ${st.outfitImage ? html`<div class="ph" style="width: 120px; height: 160px"><img src="${filesUrl(st.outfitImage.rel)}" alt="${st.outfitImage.name}" style="object-fit: contain">
+                <button type="button" class="ib" data-act="clearOutfitPic" aria-label="${t('vg.remove')}" title="${t('vg.remove')}" style="position: absolute; right: 4px; top: 4px; width: 26px; height: 26px; background: #16161AE6">${icon('x', 12)}</button></div>` :
+              html`<label class="slot" style="width: 120px; height: 160px; cursor: pointer">${icon('up', 16)}<span>${ui.upload ? t('common.loading') : t('vg.upload')}</span>
+                <input type="file" accept="image/*" data-outfitpic hidden></label>`}</div></div></div></div>
+    ${exprBlock()}
+    ${advBlock()}
 `.__raw;
   renderActions();
 }
@@ -384,6 +396,24 @@ function renderActions() {
   el.hidden = !body;
 }
 
+// 결과 단계: the input in one line under the title, [고치기] opens it (session #22)
+function summary() {
+  const c = st.card, rk = { L: t('ch.lead'), S: t('ch.support'), E: t('ch.extraRank') }[st.rank];
+  const nExpr = st.expr.on ? st.expr.ids.length + customs().length : 0;
+  const expr = nExpr ? t('in.expr', { n: nExpr }) : t('in.exprOff');
+  const name = st.of ? `${baseInfo && baseInfo.card ? baseInfo.card.name || st.of : st.of} · ${st.code.slice(st.of.length + 1)}` : c.name || st.code;
+  const title = html`${name}${name !== st.code ? html` <span class="mono" style="font-size: 14px; font-weight: 400; color: var(--fg4)">${st.code}</span>` : ''}`;
+  const parts = st.of ? [c.clothing ? t('in.clothes', { v: clip(c.clothing, 48) }) : '', st.outfitImage ? t('in.outfitPic') : '', expr] :
+    [st.registered ? '' : t(st.start === 'photo' ? 'in.photo' : 'in.card'), [st.gender === 'F' ? t('ch.female') : t('ch.male'), rk].join(' · '),
+      c.age ? t('in.age', { n: c.age }) : '', st.start === 'card' && c.face ? t('in.face', { v: clip(c.face) }) : '',
+      st.start === 'card' && c.hair ? t('in.hair', { v: clip(c.hair) }) : '',
+      c.clothing ? t('in.clothes', { v: clip(c.clothing, 40) }) : st.start === 'photo' && !st.registered ? t('in.clothesPhoto') : '',
+      c.body ? t('in.body', { v: clip(c.body) }) : '', expr];
+  const thumbs = st.of ? [baseInfo && baseInfo.master ? filesUrl(`characters/${st.of}/${baseInfo.master}`) : null, st.outfitImage ? filesUrl(st.outfitImage.rel) : null] :
+    [st.start === 'photo' && st.photoRel ? filesUrl(st.photoRel) : null];
+  return sumBar({ title, extra: html`${backNote()}${others(open.filter((x) => x !== st.code))}`, thumbs, parts, editing: ui.inEdit });
+}
+
 // ---- rendering: right (results) ----
 function stateText(s) {
   return { wait: t('ch.st.wait'), run: (s.pct || 0) + '%', done: t('ch.st.done'), failed: failWord(s.stopped), pick: t('ch.st.pick'), reg: t('ch.st.reg') }[s.state];
@@ -397,8 +427,8 @@ function tileMaster(c, i) {
   const isBase = sameRef(st.base, ref);
   const saved = !c.registered && st.saved.some((x) => sameRef(x, ref));
   return html`<div class="col ${enter('ch:' + (c.registered || c.job + '/' + c.name))}" style="gap: 6px; padding: 8px; background: var(--bg2); border: 1px solid ${isBase ? 'var(--blue-line)' : '#24242A'}; border-radius: 10px">
-    <a class="ph" href="${c.url}" target="_blank" style="aspect-ratio: 2 / 3; display: block"><img src="${c.url}" alt="" loading="lazy">
-      <span class="mono" style="position: absolute; left: 8px; top: 8px; padding: 1px 8px; border-radius: 6px; background: #0E0E10CC; font-size: 12px; color: var(--fg2)">${c.registered ? t('ch.registered') : 'seed ' + (c.seed ?? '')}</span></a>
+    <a class="ph" href="${c.url}" target="_blank" title="${c.registered ? '' : 'seed ' + (c.seed ?? '')}" style="aspect-ratio: 2 / 3; display: block"><img src="${c.url}" alt="" loading="lazy">
+      ${c.registered ? html`<span style="position: absolute; left: 8px; top: 8px; padding: 1px 8px; border-radius: 6px; background: #0E0E10CC; font-size: 12px; color: var(--fg2)">${t('ch.registered')}</span>` : ''}</a>
     <div class="row" style="gap: 2px">
       ${c.registered ? '' : html`<button type="button" class="ib m" data-act="star" data-i="${i}" aria-pressed="${saved}" aria-label="${t('ch.saveCand')}" title="${t('ch.saveCand')}">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="${saved ? '#FACC15' : 'none'}" stroke="${saved ? '#FACC15' : 'currentColor'}" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button>`}
@@ -427,11 +457,12 @@ function panelTile(kind, files, j, units, ratio) {
   const chk = checkOf(mm && NOFACE.includes(kind) ? Object.assign({}, mm, { passed: null }) : mm);
   return html`<div class="col" style="gap: 4px; min-width: 0">
     <div class="ph ${busy ? 'sk' : ''}" style="aspect-ratio: ${ratio}">
-      ${f && !busy ? html`<a class="${enter('chp:' + f.sha)}" href="${jobFileUrl(j, f.name)}" target="_blank"><img src="${jobFileUrl(j, f.name)}?v=${f.sha.slice(0, 8)}" alt="" loading="lazy"></a>` : ''}
+      ${f && !busy ? html`<a class="${enter('chp:' + f.sha)}" href="${jobFileUrl(j, f.name)}?v=${f.sha.slice(0, 8)}" target="_blank"><img src="${jobFileUrl(j, f.name)}?v=${f.sha.slice(0, 8)}" alt="" loading="lazy"></a>` : ''}
       ${u && u.state === 'failed' ? html`<span class="sub" style="position: absolute; inset: 40% 0; text-align: center; color: ${failColor(unitStopped(u))}">${failWord(unitStopped(u))}</span>` : ''}
       ${chk && !busy ? html`<span class="dot ${chk.cls}" title="${chk.tip}" style="position: absolute; left: 6px; top: 6px"></span>` : ''}
-      ${u && !busy && !running() ? html`<button type="button" class="ib" data-act="redoUnit" data-idx="${u.idx}" aria-label="${t('ch.redoOne')}" title="${t('ch.redoOne')}"
-        style="position: absolute; right: 4px; bottom: 4px; width: 28px; height: 28px; background: #16161AE6">${icon('redo', 13)}</button>` : ''}</div>
+      ${u && !busy ? html`<div class="row" style="position: absolute; right: 4px; bottom: 4px; gap: 4px">
+        <button type="button" class="ib" data-act="panelEdit" data-idx="${u.idx}" aria-label="${t('ch.panelEdit')}" title="${t('ch.panelEdit')}" style="width: 28px; height: 28px; background: #16161AE6">${icon('edit', 13)}</button>
+        <button type="button" class="ib" data-act="redoUnit" data-idx="${u.idx}" aria-label="${t('ch.redoOne')}" title="${t('ch.redoOne')}" style="width: 28px; height: 28px; background: #16161AE6">${icon('redo', 13)}</button></div>` : ''}</div>
     <div class="sub" style="text-align: center; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${tOr('pn.' + kind, kind.replace(/^ex_/, ''))}</div></div>`;
 }
 
@@ -450,6 +481,7 @@ function renderOut() {
   const exprIds = st.sheetExpr ? EXPR_IDS.filter((id) => (JSON.parse(st.sheetExpr)[0] || []).includes(id)).concat((JSON.parse(st.sheetExpr)[2] || []).map((x) => x[0])) : [];
   const dim = (x) => dirty() || (stale && x) ? 'opacity: .45' : '';
   el.innerHTML = html`
+    ${started() ? summary() : ''}
     <div class="row" style="justify-content: space-between; min-height: 40px">
       <ol class="row" style="list-style: none; margin: 0; padding: 0; gap: 8px" aria-label="${t('ch.progress')}">${steps.map(([, label, x]) => html`
         <li class="row" style="gap: 8px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: #131316; font-size: 13px">
@@ -475,7 +507,7 @@ function renderOut() {
         <div class="row" style="justify-content: space-between"><span class="lbl" data-redo-hint>${t(ui.redoText.trim() === ui.redoBase ? 'ch.moreSame' : 'ch.moreEdited', { n: st.cands })}</span>
           <div class="row" style="gap: 8px"><button type="button" class="ib" data-act="moreNo" aria-label="${t('common.cancel')}" title="${t('common.cancel')}" style="background: transparent">${icon('x')}</button>
           <button type="button" class="ib p" data-act="moreGo" aria-label="${t('ch.more')}" title="${t('ch.more')}">${icon('redo')}</button></div></div></div>` : ''}
-      ${cands.length ? html`<div class="grid" style="margin-top: 14px; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr))">${cands.map(tileMaster)}</div>` : ''}
+      ${cands.length ? html`<div class="grid" style="margin-top: 14px; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr))">${cands.map(tileMaster)}</div>` : ''}
       ${canSheet ? html`<div class="row" style="margin-top: 14px; justify-content: flex-end"><button type="button" class="btn p" data-act="sheet">${st.expr.on ? t('ch.makeSheetExpr') : t('ch.makeSheet')}</button></div>` : ''}
     </section>
 
@@ -492,6 +524,7 @@ function renderOut() {
         ${PANELS.map((k) => panelTile(k, null, sj, units, '2 / 3'))}</div>` : st.regSheet ? html`<div class="col" style="margin-top: 14px; gap: 6px">
         <a class="ph" href="${filesUrl(`characters/${st.code}/${st.regSheet}`)}" target="_blank" style="display: block; aspect-ratio: 3440 / 1280"><img src="${filesUrl(`characters/${st.code}/${st.regSheet}`)}" alt="${st.regSheet}" loading="lazy"></a>
         <span class="sub">${t('ch.regSheet')} · <span class="mono">${st.regSheet}</span> · ${t('ch.regNote')}</span></div>` : html`<p class="sub" style="margin: 6px 0 0 38px">${t('ch.sheetWait')}</p>`}
+      ${panelEditor()}
     </section>
 
     ${st.expr.on || exprIds.length || (!st.sheetJob && (st.regExpr || []).length) ? html`<section class="card" style="${dim(1)}">
@@ -506,22 +539,53 @@ function renderOut() {
     </section>` : ''}
 
     ${started() ? html`
-      ${ui.askClose ? html`<div class="confirm" role="alertdialog"><span>${t('ch.askClose', { n: unsaved })}</span><div class="row" style="gap: 8px">
+      ${ui.askClose ? html`<div class="confirm" role="alertdialog"><span>${t('ch.askDiscard')}</span><div class="row" style="gap: 8px">
         <button type="button" class="btn ghost" data-act="noClose">${t('common.cancel')}</button>
-        <button type="button" class="btn p" data-act="yesClose">${t('jobs.close')}</button></div></div>` : ''}
+        <button type="button" class="btn p" data-act="yesClose">${t('ch.discard')}</button></div></div>` : ''}
+      ${ui.askReg ? html`<div class="confirm" role="dialog" style="align-items: flex-end"><div class="col grow" style="gap: 8px">
+        <span>${t('ch.regTitle', { code: st.code })}</span>
+        <div class="row" style="gap: 10px; flex-wrap: nowrap">
+          <label class="field grow">${t('card.name')} <input class="in" data-reg="name" value="${st.card.name || ''}" placeholder="${t('ch.ph.name')}"></label>
+          <label class="field grow">${t('ch.extra')} <input class="in" data-reg="extra" value="${st.card.extra || ''}" placeholder="${t('ch.ph.extra')}"></label></div></div>
+        <div class="row" style="gap: 8px"><button type="button" class="btn ghost" data-act="regNo">${t('common.cancel')}</button>
+          <button type="button" class="btn p" data-act="register">${st.back ? t('ch.registerBack') : t('ch.regGo')}</button></div></div>` : ''}
       <div class="row" style="justify-content: space-between; padding-top: 4px">
-        <p class="sub" style="margin: 0">${t('ch.registerNote')}</p>
+        <p class="sub" style="margin: 0">${t('ch.registerNote2')}</p>
         <div class="row" style="gap: 8px">
-          <button type="button" class="btn ghost" data-act="close" ${running() ? 'disabled' : ''}>${t('jobs.close')}</button>
-          <button type="button" class="btn p lg" data-act="register" ${finished && !running() ? '' : 'disabled'} title="${finished ? '' : t('ch.registerWait')}">${t(st.of ? 'ch.registerOutfit' : 'ch.register', { code: st.code })}</button></div></div>` : ''}`.__raw;
+          <button type="button" class="btn ghost" data-act="close" ${running() ? 'disabled' : ''}>${t('ch.discard')}</button>
+          <button type="button" class="btn p lg" data-act="${st.of ? 'register' : 'regAsk'}" ${finished && !running() ? '' : 'disabled'} title="${finished ? '' : t('ch.registerWait')}">${st.back ? t('ch.registerBack') : t(st.of ? 'ch.registerOutfit' : 'ch.register', { code: st.code })}</button></div></div>` : ''}`.__raw;
   renderActions();
+}
+
+// 목록 (session #21, like a library of elements): the characters first, a new one from [+ 새 캐릭터]
+const listView = () => ui.view === 'list' && !st.code && !st.of;
+async function loadList() {
+  const lib = await act(() => api('/api/library?scope=shared'));
+  listChars = ((lib && lib.characters) || []).filter((c) => c.master && !(c.card && c.card.of));   // registered = has a master; in progress ones are above
+}
+function renderList() {
+  const tile = (code, title, img, sub) => html`<a href="#/image/character?code=${code}" class="col" style="gap: 6px; min-width: 0; text-decoration: none; color: var(--fg2)">
+    <div class="ph" style="aspect-ratio: 3 / 4">${img ? html`<img src="${img}" alt="" loading="lazy">` : html`<span class="sub" style="position: absolute; inset: 45% 0 auto; text-align: center">${sub}</span>`}</div>
+    <span style="font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap">${title}</span></a>`;
+  root.innerHTML = html`<div class="page">
+    <div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px">
+      <div><h1 class="h1">${t('ch.listTitle')}</h1><p class="lead">${t('ch.listLead')}</p></div>
+      <button type="button" class="btn p" data-act="newChar">${icon('plus', 14)} ${t('ch.new')}</button></div>
+    ${open.length ? html`<h2 class="h3">${t('ch.inProgress')}</h2>
+      <div class="grid">${open.map((c) => tile(c, c, null, t('ch.inProgressShort')))}</div>` : ''}
+    <h2 class="h3">${t('ch.registeredList')}</h2>
+    ${listChars.length ? html`<div class="grid">${listChars.map((c) => tile(c.code, (c.card && c.card.name ? c.card.name + ' · ' : '') + c.code, c.master ? filesUrl(`characters/${c.code}/${c.master}`) : null, ''))}</div>` :
+      html`<div class="empty">${t('ch.noChars')}</div>`}</div>`.__raw;
 }
 
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(IMAGE_MENU(), '#/image/character')}
+  if (listView()) return renderList();
+  // input first (wide, centred) until 시작; then the results take the room (session #21)
+  root.innerHTML = html`<div class="${splitCls(started(), ui.inEdit)}">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
-    <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
+    <main class="pane-out" aria-label="${t('ch.results')}"><div class="col" data-out style="gap: 14px"></div>
+      ${st.registered && !st.of ? html`${wardrobe()}${voiceBlock()}` : ''}</main></div>`.__raw;
   renderSet();
   renderOut();
 }
@@ -554,7 +618,7 @@ async function onClick(e) {
       if (k === 'strength') st.expr.strength = Number(v);
       else st[k] = ['cands'].includes(k) ? Number(v) : v;
       if ((k === 'gender' || k === 'rank') && !st.code) await previewCode();
-      if (k === 'start') { st.photo = null; ui.enText = ''; }
+      if (k === 'start') { st.photo = null; st.photoRel = null; ui.enText = ''; }
       renderSet(); renderOut();
       if (st.code) save();
       return;
@@ -587,9 +651,11 @@ async function onClick(e) {
     case 'clearOutfitPic': st.outfitImage = null; renderSet(); renderActions(); renderOut(); if (st.code) save(); return;
     case 'en': ui.en = !ui.en; if (ui.en) await loadEnglish(); return renderSet();
     case 'enReset': st.prompt = null; await loadEnglish(); renderSet(); return renderOut();
-    case 'start': return start();
-    case 'rerun': return rerunCard();
+    case 'inEdit': ui.inEdit = !ui.inEdit; return renderAll();
+    case 'start': st.halted = false; return start();
+    case 'rerun': st.halted = false; ui.inEdit = false; return rerunCard();
     case 'resume':
+      st.halted = false;
       for (const j of sessionJobs().map(job).filter((x) => x && x.state === 'failed')) await act(() => api('/api/retry', { job: j.id }));
       await poll(); return;
     case 'more':
@@ -611,23 +677,51 @@ async function onClick(e) {
       renderOut(); renderActions();
       return save();
     }
-    case 'sheet': await act(submitSheet); await save(); await poll(); return;
+    case 'sheet': st.halted = false; await act(submitSheet); await save(); await poll(); return;
     case 'redoUnit': await act(() => srv(`/jobs/${st.sheetJob}/redo`, { idx: Number(a.dataset.idx) })); await poll(); return;
+    case 'panelEdit': {   // one panel's sentence, edited, then that panel again (session #21)
+      const u = sheetUnits().find((x) => x.idx === Number(a.dataset.idx));
+      ui.panelEdit = u ? { idx: u.idx, kind: u.spec.kind, text: u.spec.prompt || '' } : null;
+      return renderOut();
+    }
+    case 'panelNo': ui.panelEdit = null; return renderOut();
+    case 'panelGo': {
+      const pe = ui.panelEdit;
+      ui.panelEdit = null;
+      if (pe) await act(() => srv(`/jobs/${st.sheetJob}/redo`, { idx: pe.idx, prompt: pe.text.trim() }));
+      await poll(); return renderOut();
+    }
     case 'stop': ui.askStop = true; return renderOut();
     case 'noStop': ui.askStop = false; return renderOut();
     case 'yesStop':
       ui.askStop = false;
+      st.halted = true;   // the whole flow stops: 자동 does not start the next stage
       for (const id of sessionJobs().filter((x) => active(job(x)))) await act(() => srv(`/jobs/${id}/cancel`, {}));
-      await poll(); return;
+      await save(); await poll(); return;
     case 'close': ui.askClose = true; return renderOut();
     case 'noClose': ui.askClose = false; return renderOut();
     case 'yesClose':
       ui.askClose = false;
-      if (await act(() => api('/api/discard', { code: st.code }))) return reset();
+      if (await act(() => api('/api/discard', { code: st.code }))) {
+        const keep = st.of ? null : { start: st.start, photo: st.photo, photoRel: st.photoRel, gender: st.gender, rank: st.rank, card: st.card, expr: st.expr };
+        await reset(keep ? 'form' : 'list');
+        if (keep) { Object.assign(st, keep); await previewCode(); renderAll(); }
+        return;
+      }
       return renderOut();
+    case 'newChar': return reset('form');   // the running one goes on; it stays under 진행 중
+    case 'exprOpen': ui.expr = !ui.expr; return renderSet();
+    case 'regAsk': ui.askReg = true; return renderOut();
+    case 'regNo': ui.askReg = false; return renderOut();
     case 'register': {
+      ui.askReg = false;
+      if (!st.of && !(await act(saveCard))) return;   // the name / one-line type typed in the dialog
       const r = await act(() => api('/api/register', { code: st.code }));
-      if (r) { toast(t('ch.registered2', { code: st.code, n: r.saved.length })); return reset(); }
+      if (!r) return;
+      toast(t('ch.registered2', { code: st.code, n: r.saved.length }));
+      const back = st.back, code = st.code;
+      await reset();
+      if (back) location.hash = '#/swap?code=' + encodeURIComponent(code) + '&p=' + back.p;
       return;
     }
     default:
@@ -645,6 +739,8 @@ function onInput(e) {
     if (st.code) onInput.timer = setTimeout(save, 800);
     return;
   }
+  if (d.reg !== undefined) { st.card[d.reg] = e.target.value; return; }   // 등록 dialog: name / one-line type
+  if (d.panelText !== undefined && ui.panelEdit) { ui.panelEdit.text = e.target.value; return; }
   if (d.voice !== undefined) {   // the voice block's sentence / line (kept in the session)
     st[d.voice === 'text' ? 'voiceText' : 'voiceLine'] = e.target.value;
     const b = root.querySelector('[data-act=voiceGo]');
@@ -680,6 +776,7 @@ async function onChange(e) {
   const d = e.target.dataset;
   if (d.flag !== undefined) {
     if (d.flag === 'expr') st.expr.on = e.target.checked;
+    else if (d.flag === 'pick') st.mode = e.target.checked ? 'step' : 'all';
     else st[d.flag] = e.target.checked;
     renderSet(); renderOut();
     if (st.code) save();
@@ -719,7 +816,7 @@ async function onChange(e) {
       return j;
     });
     ui.upload = false;
-    if (r) st.photo = r.sha;
+    if (r) { st.photo = r.sha; st.photoRel = r.rel; }
     renderSet(); renderActions(); renderOut();
   } else if (d.num !== undefined) {
     st[d.num] = Number(e.target.value) || 0;
@@ -745,10 +842,10 @@ async function previewCode() {
   codePreview = r ? r.code : '';
 }
 
-async function reset() {
+async function reset(view) {   // view: 'list' (the characters) or 'form' (a new one)
   st = fresh();
   meta = {}; detail = {};
-  ui = { adv: false, en: false, enText: '', redo: false, redoText: '', askClose: false, askStop: false, upload: false, voiceUp: false };
+  ui = freshUi(view);
   history.replaceState(null, '', '#/image/character');
   await load(null);
 }
@@ -783,6 +880,7 @@ async function load(code) {
     outfits = ((lib && lib.characters) || []).filter((c) => c.card.of === st.code);
   }
   if (!st.code) await previewCode();
+  if (listView()) await loadList();
   await refresh();
   renderAll();
 }
@@ -791,8 +889,18 @@ export default {
   async mount(el, { query }) {
     root = el;
     const newOutfit = query.get('outfit') === 'new' && query.get('code');   // 옷장 › 의상 추가: a new outfit of that character
-    if (newOutfit) { st = fresh(); st.of = newOutfit; history.replaceState(null, '', '#/image/character'); }
-    else if (!st || query.get('code') && query.get('code') !== st.code) st = fresh();
+    const kept = takeUnsaved('character');
+    const back = query.get('back') === 'swap' ? { to: 'swap', p: Number(query.get('p')) || 0 } : null;   // 인물 교체 › 사람 칸
+    if (newOutfit) { st = fresh(); st.of = newOutfit; st.back = back; history.replaceState(null, '', '#/image/character'); }
+    else if (query.get('new') === 'photo') {   // 인물 교체 › 사진으로 새 캐릭터 (an unstarted one from there is kept)
+      st = st && !st.code && st.back ? st : kept && kept.back ? Object.assign(fresh(), kept) : Object.assign(fresh(), { start: 'photo' });
+      st.back = back;
+      history.replaceState(null, '', '#/image/character');
+    }
+    else if (!st || query.get('code') && query.get('code') !== st.code) st = !query.get('code') && kept ? Object.assign(fresh(), kept) : fresh();
+    if (query.get('code') || newOutfit || query.get('new')) ui.view = 'form';
+    else if (st.code) { st = fresh(); ui = freshUi('list'); }   // a started one stays under 진행 중
+    else ui.view = JSON.stringify(st) === JSON.stringify(fresh()) ? 'list' : 'form';
     el.addEventListener('click', onClick);
     el.addEventListener('input', onInput);
     el.addEventListener('change', onChange);
@@ -802,9 +910,11 @@ export default {
     if (!root || !st) return;
     await refresh();
     await auto();
-    renderOut();
+    const out = root.querySelector('[data-out]');
+    if (!(out && out.contains(document.activeElement) && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName))) renderOut();
     renderActions();
     if (st.registered && !st.of) renderVoice();
   },
+  unsaved() { return ['character', st && !st.code ? st : null, fresh()]; },
   unmount() { root = null; },
 };

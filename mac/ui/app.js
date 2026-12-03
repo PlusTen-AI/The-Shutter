@@ -32,6 +32,8 @@ export function html(strings, ...vals) {
 const P = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
   down: '<path d="M6 9l6 6 6-6"/>',
+  folder: '<path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/>',
+  aperture: '<circle cx="12" cy="12" r="10"/><path d="M14.31 8l5.74 9.94M9.69 8h11.48M7.38 12l5.74-9.94M9.69 16L3.95 6.06M14.31 16H2.83M16.62 12l-5.74 9.94"/>',
   redo: '<path d="M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M21 12a9 9 0 0 1-15.5 6.2L3 16M3 21v-5h5"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
   play: '<path d="M8 5v14l11-7z" fill="currentColor" stroke="none"/>',
@@ -175,6 +177,22 @@ export const isStopped = (j) => !!j && j.state === 'failed' && (j.errors || []).
 export const unitStopped = (u) => !!u && u.state === 'failed' && u.error === 'cancelled';
 export const failWord = (stopped) => t(stopped ? 'ch.st.stopped' : 'ch.st.failed');
 export const failColor = (stopped) => stopped ? 'var(--fg3)' : 'var(--bad-fg)';
+// 결과 단계 (session #22): after 시작 the results start under the tabs and the input folds to one line under the title —
+// thumbnails, the chosen values in a few words, [고치기] opens the input on the right (.split.staged.editing)
+export const clip = (s, n = 28) => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+export const splitCls = (started, editing) => 'split staged ' + (started ? (editing ? 'editing' : '') : 'inputing');
+export function sumBar({ title, extra, thumbs, parts, editing }) {
+  const line = parts.filter(Boolean).join(' · ');
+  return html`<div class="sumbar">
+    <div class="row" style="justify-content: space-between; align-items: center; gap: 8px 16px"><h1 class="h1" style="margin: 0">${title}</h1>${extra || ''}</div>
+    <div class="sumline">${(thumbs || []).filter(Boolean).map((u) => html`<img src="${u}" alt="" loading="lazy">`)}
+      <span class="sumtext" title="${line}">${line}</span>
+      <button type="button" class="btn ghost" data-act="inEdit" aria-expanded="${!!editing}">${icon(editing ? 'x' : 'edit', 13)}${t(editing ? 'in.fold' : 'in.edit')}</button></div></div>`;
+}
+// the input pane's head while it is open in the results stage
+export const editHead = () => html`<div class="row" style="justify-content: space-between; align-items: flex-start; gap: 8px; flex-wrap: nowrap">
+  <div><h2 class="h2">${t('in.editTitle')}</h2><p class="sub" style="margin: 4px 0 0">${t('in.editNote')}</p></div>
+  <button type="button" class="ib m" data-act="inEdit" aria-label="${t('in.fold')}" title="${t('in.fold')}">${icon('x', 14)}</button></div>`;
 // a character on screen: FL01, or one of its outfits (wardrobe) FL01-suit → "FL01 · suit · <clothing, first part>"
 export function codeLabel(c) {
   if (!c || !c.card || !c.card.of) return c ? c.code : '';
@@ -200,43 +218,66 @@ export function nodes() {
 
 // ---- header ----
 let menuOpen = false, menuPop = false;
+// the 이미지 / 영상 생성 tabs' screens: a row under the tabs (session #21 — was a left column in each screen)
+const SUBS = {
+  image: () => [   // in the order they are used (session #21): the shared elements, the scene, then free generation
+    { items: [['#/image/character', t('side.character')], ['#/image/location', t('side.location')], ['#/image/prop', t('side.prop')]] },
+    { items: [['#/image/scene', t('side.scene')]] },
+    { items: [['#/image/gen', t('side.gen')], ['#/image/edit', t('side.edit')]] }],
+  video: () => [
+    { items: [['#/video/one', t('side.one')], ['#/video/finish', t('side.finish')]] },
+    { title: t('side.workflow'), items: [['#/video/script', t('side.script')], ['#/video/seq', t('side.seq')], ['#/video/film', t('side.film')]] }],
+};
+function subNav(route) {
+  if (!SUBS[route]) return '';
+  const [path, q] = S.hash.split('?');
+  let cur = '#/' + route + '/' + (path.split('/')[2] || (route === 'image' ? 'character' : 'one'));
+  if (cur === '#/video/one' && /(^|&)seq=/.test(q || '')) cur = '#/video/seq';   // a sequence's cut opens in 한 컷
+  return html`<nav class="subnav" aria-label="${t('side.menu')}">${SUBS[route]().map((g, i) => html`
+    ${i ? html`<span class="sep" aria-hidden="true"></span>` : ''}${g.title ? html`<span class="grp">${g.title}</span>` : ''}
+    ${g.items.map(([href, label]) => html`<a href="${href}" aria-current="${href === cur ? 'page' : 'false'}">${label}</a>`)}`)}</nav>`;
+}
+
 function renderHeader() {
   const st = S.status || {};
   const set = st.settings || {};
-  const route = S.hash.split('/')[1] || 'image';
+  const route = S.hash.split('?')[0].split('/')[1] || 'image';
   const active = S.jobs.filter((j) => !j.closed && (j.state === 'pending' || j.state === 'running')).length;
   const failed = S.jobs.filter((j) => !j.closed && j.state === 'failed' && !isStopped(j)).length;   // stopped ones are no failure
   const ns = nodes();
   const dot = { busy: 'busy', idle: 'ok', off: '' };
   const projs = st.projects || [];
-  document.getElementById('hd').innerHTML = html`
-    <div class="brand">shutter</div>
-    <div style="position: relative">
-      <button type="button" class="btn ghost" data-act="menu" aria-expanded="${menuOpen}" style="min-height: 36px; padding: 0 10px">
-        <span class="sub">${t('hd.project')}</span>${set.project || t('hd.noProject')}${icon('down', 14)}</button>
-      ${menuOpen ? html`<div class="menu ${menuPop ? 'pop' : ''}" role="menu">
+  const shared = /^\/image\/(character|location|prop)$/.test(S.hash.split('?')[0]);   // shared by every project (design §8)
+  const projMenu = shared ? '' : html`<div class="hd-proj">
+      <button type="button" class="hd-btn" data-act="menu" aria-expanded="${menuOpen}" title="${t('hd.project')}">${icon('folder', 15)}<span>${set.project || t('hd.noProject')}</span>${icon('down', 13)}</button>
+      ${menuOpen ? html`<div class="menu ${menuPop ? 'pop' : ''}" role="menu" style="left: auto; right: 0">
+        <div class="sub" style="padding: 4px 10px 6px">${t('hd.project')}</div>
         ${projs.map((p) => html`<button type="button" class="item" role="menuitem" data-act="project" data-p="${p}" aria-current="${p === set.project}">${p}</button>`)}
         ${projs.length ? html`<div style="height: 1px; background: var(--line); margin: 6px 0"></div>` : ''}
         <form class="row" data-form="newProject" style="gap: 6px; padding: 4px; flex-wrap: nowrap">
           <input class="in" name="name" placeholder="${t('hd.newProject')}" style="min-height: 34px; flex: 1; min-width: 0" required>
           <button class="ib p" aria-label="${t('hd.newProject')}" title="${t('hd.newProject')}">${icon('plus')}</button>
-        </form></div>` : ''}
-    </div>
-    <nav class="row" style="gap: 4px" aria-label="${t('hd.cats')}">
-      <a class="tab" href="#/image/character" aria-current="${route === 'image' ? 'page' : 'false'}">${t('nav.image')}</a>
-      <a class="tab" href="#/video/one" aria-current="${route === 'video' ? 'page' : 'false'}">${t('nav.video')}</a>
-      <a class="tab" href="#/swap" aria-current="${route === 'swap' ? 'page' : 'false'}">${t('nav.swap')}</a>
-    </nav>
-    <div class="grow"></div>
-    <a class="tab" href="#/jobs" aria-current="${route === 'jobs' ? 'page' : 'false'}">${t('nav.jobs')}
-      ${active ? html`<span class="badge">${active}</span>` : ''}${failed ? html`<span class="dot bad" title="${t('hd.failed', { n: failed })}"></span>` : ''}</a>
-    <a class="tab" href="#/library" aria-current="${route === 'library' ? 'page' : 'false'}">${t('nav.library')}</a>
-    <span class="row lbl" style="gap: 6px" title="${st.server_ok ? t('hd.nodesTip') : t('hd.serverOff')}">
-      ${ns.length ? ns.map((n) => html`<span class="mono">${n.name}</span><span class="dot ${dot[n.state]}"></span>`)
-        : html`<span class="dot"></span><span class="sub">${t('hd.noNodes')}</span>`}</span>
-    <span class="row lbl" style="gap: 6px" title="${st.storage_ok ? set.storage : t('hd.storageOff')}">
-      <span class="dot ${st.storage_ok ? 'ok' : 'bad'}"></span>${t('hd.storage')}</span>
-    <a class="ib m" href="#/settings" aria-label="${t('nav.settings')}" title="${t('nav.settings')}" aria-current="${route === 'settings' ? 'page' : 'false'}">${icon('gear', 18)}</a>`.__raw;
+        </form></div>` : ''}</div>`;
+  const tab = (href, r, label, extra) => html`<a class="tab" href="${href}" aria-current="${route === r ? 'page' : 'false'}">${label}${extra || ''}</a>`;
+  const sub = subNav(route);
+  document.getElementById('hd').innerHTML = html`
+    <div class="hd-bar wrap">
+      <a class="brand" href="#/image/character" aria-label="shutter">${icon('aperture', 22)}<span>shutter</span></a>
+      <nav class="hd-nav" aria-label="${t('hd.cats')}">
+        ${tab('#/image/character', 'image', t('nav.image'))}${tab('#/video/one', 'video', t('nav.video'))}${tab('#/swap', 'swap', t('nav.swap'))}</nav>
+      <div class="hd-end">
+        ${projMenu}
+        <nav class="hd-nav" aria-label="${t('nav.jobs')}">
+          ${tab('#/jobs', 'jobs', t('nav.jobs'), html`${active ? html`<span class="badge">${active}</span>` : ''}${failed ? html`<span class="dot bad" title="${t('hd.failed', { n: failed })}"></span>` : ''}`)}
+          ${tab('#/library', 'library', t('nav.library'))}</nav>
+        <span class="hd-status" title="${(st.server_ok ? t('hd.nodesTip') : t('hd.serverOff')) + ' · ' + (st.storage_ok ? t('hd.storage') + ' ' + (set.storage || '') : t('hd.storageOff'))}">
+          ${ns.length ? ns.map((n) => html`<span class="row" style="gap: 5px"><span class="dot ${dot[n.state]}"></span>${n.name}</span>`)
+            : html`<span class="row" style="gap: 5px"><span class="dot"></span>${t('hd.noNodes')}</span>`}
+          <span class="hd-sep" aria-hidden="true"></span>
+          <span class="row" style="gap: 5px"><span class="dot ${st.storage_ok ? 'ok' : 'bad'}"></span>${t('hd.storage')}</span></span>
+        <a class="ib m" href="#/settings" aria-label="${t('nav.settings')}" title="${t('nav.settings')}" aria-current="${route === 'settings' ? 'page' : 'false'}">${icon('gear', 18)}</a></div></div>
+    ${sub ? html`<div class="hd-sub"><div class="wrap">${sub}</div></div>` : ''}`.__raw;
+  document.documentElement.style.setProperty('--hd', document.getElementById('hd').offsetHeight + 'px');   // .split fills the rest
 }
 document.getElementById('hd').addEventListener('click', async (e) => {
   const a = e.target.closest('[data-act]');
@@ -308,6 +349,25 @@ const SCREENS = {
   settings: () => import('./screens/settings.js'),
 };
 let current = null;
+
+// Input not on the server yet (before a screen's first 시작) lives only in this page. The screen hands it over when it
+// is left (another screen, reload, tab closed) and takes it back on its next mount. Browser storage: a convenience for
+// a reload, never a record. A screen's unsaved() gives [key, state or null, its fresh state]; unchanged = nothing kept.
+const UNSAVED = 'shutter.unsaved.';
+function stash(mod) {
+  const u = mod && mod.unsaved && mod.unsaved();
+  if (!u) return;
+  try {
+    if (u[1] && JSON.stringify(u[1]) !== JSON.stringify(u[2])) localStorage.setItem(UNSAVED + u[0], JSON.stringify(u[1]));
+    else localStorage.removeItem(UNSAVED + u[0]);
+  } catch (e) { /* no storage */ }
+}
+export function takeUnsaved(key) {
+  try { const s = localStorage.getItem(UNSAVED + key); localStorage.removeItem(UNSAVED + key); return s ? JSON.parse(s) : null; }
+  catch (e) { return null; }
+}
+window.addEventListener('pagehide', () => stash(current));
+
 export async function route() {
   let h = location.hash || '';
   if (!h || h === '#/' || h === '#') {
@@ -320,6 +380,7 @@ export async function route() {
   const parts = path.split('/').filter(Boolean);
   const load = SCREENS[parts[0]] || SCREENS.image;
   const mod = (await load()).default;
+  stash(current);
   if (current && current.unmount) current.unmount();
   const root = document.getElementById('view');
   root.innerHTML = '';

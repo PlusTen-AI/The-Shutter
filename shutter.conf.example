@@ -32,4 +32,4 @@ STORAGE_PASS=
 # Release builds (./deploy.sh build <tag>) clone this repository at <tag>.
 REPO=https://github.com/OWNER/shutter.git
 # Image tag that start.sh / deploy.sh up run (deploy.sh build <tag> makes it; dev = a development build).
-TAG=1.1
+TAG=1.3

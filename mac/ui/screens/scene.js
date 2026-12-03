@@ -4,9 +4,8 @@
 //   여러 사람 — scene.plate: everyone seated on the wide place at once → ● plate; then cuts drawn on it (drag a box),
 //             each cut re-rendered sharp with the people's pictures (scene.zoom) — same room and seats in every cut.
 // ☆ → this project's 장면 (the video screens' first frames). The draft lives in projects/<p>/work/drafts/<id>.json.
-import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, jobBase, fmtDur, codeLabel, isStopped, failWord, failColor, tOr } from '../app.js';
+import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, jobBase, fmtDur, codeLabel, isStopped, failWord, failColor, tOr, takeUnsaved, sumBar, editHead, splitCls, clip } from '../app.js';
 import { defaults, cfgFields, cfgInput, cfgOpts, cfgX } from '../models.js';
-import { sideMenu, IMAGE_MENU } from './wip.js';
 import { libraryPicker } from './imagegen.js';
 
 const SIZE = { h: [1920, 1088], v: [1088, 1920] };
@@ -18,7 +17,7 @@ const FRAME = {   // the shot size, said about the person (knowhow §3: frame)
 };
 
 let root = null, st = null, chars = [], lib = null, open = [], meta = {}, ui = {}, drag = null;
-const freshUi = () => ({ pickPlace: false, askClose: false, adv: false });
+const freshUi = () => ({ pickPlace: false, askClose: false, adv: false, inEdit: false });
 function fresh() {
   const d = defaults('qi21');
   return { id: null, screen: 'scene', title: '', method: 'one', place: null, shot: 'medium', orient: 'h', light: '', extra: '', plate: '',
@@ -91,6 +90,7 @@ async function generate() {
   const r = await act(() => api('/api/image', { type: st.method === 'one' ? 'scene.compose' : 'scene.plate', images, options: o }));
   if (!r) return;
   st.jobs.push({ job: r.id, key: k, n: Number(st.cands) });
+  ui.inEdit = false;
   await save();
   await poll();
   renderAll();
@@ -181,10 +181,11 @@ function renderSet() {
   const pr = problems();
   const one = st.method === 'one';
   el.innerHTML = html`
-    <div><div class="lbl">${t('sc.crumb')}</div><h1 class="h1">${st.title || t('sc.new')}</h1><p class="lead">${t('lead.scene')}</p></div>
-    ${!started() && open.length ? html`<div class="row" style="gap: 6px"><span class="sub">${t('ch.inProgress')}</span>
-      ${open.map((d) => html`<a class="chip" href="#/image/scene?d=${d.id}" style="display: inline-flex; align-items: center; text-decoration: none">${d.title || d.id}</a>`)}</div>` : ''}
-    <label class="field">${t('vg.title')}<input class="in" data-k="title" value="${st.title}" placeholder="${t('sc.titlePh')}"></label>
+    ${!started() ? html`<div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px">
+      <div><h1 class="h1">${st.title || t('sc.new')}</h1><p class="lead">${t('lead2.scene')}</p></div>
+      <div class="topact" data-actions></div></div>
+    ${open.length ? html`<div class="row" style="gap: 6px"><span class="sub">${t('ch.inProgress')}</span>
+      ${open.map((d) => html`<a class="chip" href="#/image/scene?d=${d.id}" style="display: inline-flex; align-items: center; text-decoration: none">${d.title || d.id}</a>`)}</div>` : ''}` : editHead()}
     <div class="col" style="gap: 6px">${seg('method', [['one', t('sc.one')], ['many', t('sc.many')]], st.method, t('sc.method'))}
       <span class="sub">${one ? t('sc.oneNote') : t('sc.manyNote')}</span></div>
     <div class="sec">
@@ -201,11 +202,12 @@ function renderSet() {
     <div class="sec">
       ${one ? html`<div class="field">${t('sc.shot')}${seg('shot', [['wide', t('sc.wide')], ['medium', t('sc.medium')], ['close', t('sc.close')]], st.shot, t('sc.shot'))}</div>` : ''}
       ${one && st.shot !== 'wide' ? html`<label class="tog"><input type="checkbox" data-flag="blur" ${st.blur ? 'checked' : ''}>${t('sc.blur')} <span class="sub">${t('sc.blurNote')}</span></label>` : ''}
-      <div class="field">${t('sw.orient')}${seg('orient', [['h', t('vg.landscape')], ['v', t('vg.portrait')]], st.orient, t('sw.orient'))}
-        <span class="sub mono">${SIZE[st.orient].join('×')}</span></div>
-      <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}<div class="grow"></div>
-        <button type="button" class="ib m" data-act="adv" aria-expanded="${ui.adv}" aria-label="${t('ch.adv')}" title="${t('ch.adv')}">${icon('sliders')}</button></div>
+      <div class="field">${t('sw.orient')}${seg('orient', [['h', t('vg.landscape')], ['v', t('vg.portrait')]], st.orient, t('sw.orient'))}</div></div>
+    <div class="sec">
+      <button type="button" class="btn ghost" data-act="adv" aria-expanded="${ui.adv}" style="align-self: flex-start; min-height: 32px; padding: 0 10px">${t('ch.adv')} ${icon('down', 12)}</button>
       ${ui.adv ? html`<div class="col" style="gap: 10px; padding: 12px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px">
+        <label class="field">${t('ig.titleOpt')}<input class="in" data-k="title" value="${st.title}" placeholder="${t('sc.titlePh')}"></label>
+        <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}</div>
         ${one ? html`<label class="field">${t('sc.light')}<input class="in" data-k="light" value="${st.light}" placeholder="${t('sc.ph.light')}"></label>` : ''}
         <label class="field">${t('sc.extra')}<textarea class="in" rows="2" data-k="extra" placeholder="${one ? '' : countLine()}">${st.extra}</textarea></label>
         <label class="field">${t('ch.seed')}<input class="in mono" data-k="seed" inputmode="numeric" value="${st.seed}" style="width: 120px"></label>
@@ -272,7 +274,7 @@ function cutTile(c, i) {
           ${pics(p.code).map((x) => html`<option value="${x.rel}" ${x.rel === cutPic(c, p, k) ? 'selected' : ''}>${x.label}</option>`)}</select>` : html`<span class="sub">${t('sc.notInCut')}</span>`}</div>
       ${on ? html`<input class="in" data-cut="${i}" data-f="action" data-k="${k}" value="${(c.actions || [])[k] || ''}" placeholder="${t('sc.ph.cutAction2')}" style="min-height: 30px; font-size: 13px">` : ''}</div>`; })}
     <div class="ph ${busy ? 'sk' : ''}" style="aspect-ratio: ${ratio}">
-      ${f && !busy ? html`<a href="${jobFileUrl(j, f.name)}" target="_blank"><img src="${jobFileUrl(j, f.name)}?v=${f.sha.slice(0, 8)}" alt="" loading="lazy" style="object-fit: contain"></a>` :
+      ${f && !busy ? html`<a href="${jobFileUrl(j, f.name)}?v=${f.sha.slice(0, 8)}" target="_blank"><img src="${jobFileUrl(j, f.name)}?v=${f.sha.slice(0, 8)}" alt="" loading="lazy" style="object-fit: contain"></a>` :
         c.rel ? html`<img src="${filesUrl(c.rel)}" alt="" style="object-fit: contain; opacity: .5">` : ''}
       ${j && j.state === 'failed' ? html`<span class="sub" style="position: absolute; inset: 44% 0; text-align: center; color: ${failColor(isStopped(j))}">${failWord(isStopped(j))}</span>` : ''}</div>
     <div class="row" style="gap: 2px">
@@ -288,14 +290,18 @@ function renderOut() {
   const bj = st.base && jobOf(st.base.job);
   const unsaved = cs.filter((c) => c.url && !isSaved(c)).length;
   const anyActive = st.jobs.concat(st.cuts.filter((c) => c.job).map((c) => ({ job: c.job }))).map((x) => jobOf(x.job)).some((j) => j && (j.state === 'pending' || j.state === 'running'));
+  const who = people();
   el.innerHTML = html`
+    ${started() ? sumBar({ title: st.title || t('sc.new'), thumbs: [st.place && filesUrl(st.place.rel)].concat(who.map((p) => picOf(p) && filesUrl(picOf(p)))),
+      parts: [many ? t('sc.many') : t('sc.one'), who.map((p) => p.code).join(' · '), !many ? t('sc.' + st.shot) : '',
+        st.orient === 'h' ? t('vg.landscape') : t('vg.portrait'), clip(who.map((p) => p.action).filter(Boolean).join(' / '), 60)], editing: ui.inEdit }) : ''}
     <div class="row" style="min-height: 40px; justify-content: space-between">
       <span class="row" style="gap: 8px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: #131316; font-size: 13px">
         <span class="dot ${run ? 'busy' : started() ? 'ok' : ''}"></span>${many ? t('sc.plateStage') : t('vg.gen')}<span class="sub mono">${run ? t('ig.running') : started() ? (many && !st.base ? t('ch.st.pick') : t('ch.st.done')) : t('ch.st.wait')}</span></span>
       <div class="toprow-end">${anyActive ? html`<button type="button" class="ib" data-act="stop" aria-label="${t('jobs.stop')}" title="${t('jobs.stopTip')}">${icon('stop')}</button>` : ''}<div class="topact" data-actions></div></div></div>
     ${!started() ? html`<p class="sub" style="margin: 0">${t('ch.fillHint')}</p>` : ''}
     <section class="card">
-      <div class="row"><span class="num">1</span><h2 class="h2">${many ? t('sc.plateStage') : t('vg.gen')}</h2><span class="sub mono">${many ? 'scene.plate' : 'scene.compose'} · ${t('ch.candN', { n: cs.filter((c) => c.url && !c.old).length })}</span></div>
+      <div class="row"><span class="num">1</span><h2 class="h2">${many ? t('sc.plateStage') : t('vg.gen')}</h2><span class="sub mono">${t('ch.candN', { n: cs.filter((c) => c.url && !c.old).length })}</span></div>
       <p class="sub" style="margin: 6px 0 0 38px">${many ? t('sc.plateRule') : t('ig.rule')}</p>
       ${cs.length ? html`<div class="grid" style="margin-top: 14px; grid-template-columns: repeat(auto-fill, minmax(${st.orient === 'h' ? '240px' : '150px'}, 1fr))">${cs.map(tile)}</div>` : ''}
     </section>
@@ -321,7 +327,7 @@ function renderOut() {
 }
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(IMAGE_MENU(), '#/image/scene')}
+  root.innerHTML = html`<div class="${splitCls(started(), ui.inEdit)}">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
     <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
   renderSet();
@@ -394,6 +400,7 @@ async function onClick(e) {
     case 'delPerson': st.people.splice(i, 1); renderSet(); renderOut(); return saveSoon();
     case 'adv': ui.adv = !ui.adv; return renderSet();
     case 'go': return generate();
+    case 'inEdit': ui.inEdit = !ui.inEdit; return renderAll();
     case 'star': case 'base': {
       const c = cands()[i];
       if (d.act === 'base') st.base = { job: c.job, name: c.name };
@@ -494,12 +501,12 @@ export default {
     const shared = (await act(() => api('/api/library?scope=shared'))) || {};
     chars = shared.characters || [];
     lib = { chars: [], locs: shared.locations || [], scenes: (((await act(() => api('/api/library?scope=project'))) || {}).items || []).filter((i) => i.kind === 'images') };
-    const id = query.get('d');
+    const id = query.get('d'), kept = takeUnsaved('image/scene');
     if (id) {
       const d = await act(() => api('/api/doc?kind=drafts&id=' + encodeURIComponent(id)));
       st = d && d.id ? Object.assign(fresh(), d) : fresh();
       ui = freshUi();
-    } else if (!st) { st = fresh(); ui = freshUi(); }
+    } else if (!st) { st = kept ? Object.assign(fresh(), kept) : fresh(); ui = freshUi(); }
     if (query.get('code') && !started()) st.people[0] = person(query.get('code'));
     await loadOpen();
     await loadMeta();
@@ -511,5 +518,6 @@ export default {
     if (root.contains(document.activeElement) && document.activeElement.matches('[data-out] input, [data-out] textarea')) return;
     renderOut();
   },
+  unsaved() { return ['image/scene', st && !st.id ? st : null, fresh()]; },
   unmount() { root = null; },
 };

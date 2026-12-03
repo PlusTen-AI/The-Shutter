@@ -1,9 +1,8 @@
 // 영상 생성 › 한 컷 (design §11): settings left (입력 · 인물 · 모델 · 길이 · 마무리, all chosen before 시작, never
 // folds), results right (생성 → 다듬기 → 업스케일) filled in place. The cut lives on the Mac in
 // projects/<p>/work/cuts/<id>.json until 보관함에 저장 / 닫기; #/video/one?cut=<id>[&seq=<id>] reopens it (a sequence's cut).
-import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, fmtDur, enter, codeLabel, codeLabelOf, failWord, failColor } from '../app.js';
+import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, fmtDur, enter, codeLabel, codeLabelOf, failWord, failColor, takeUnsaved } from '../app.js';
 import { MODELS } from '../models.js';
-import { sideMenu, VIDEO_MENU } from './wip.js';
 import * as C from './cut.js';
 
 let root = null, st = null, seq = null, chars = [], locs = [], scenes = [], open = [], ui = {}, busy = false;
@@ -318,7 +317,7 @@ function renderOut() {
 
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(VIDEO_MENU(), seq ? '#/video/seq' : '#/video/one')}
+  root.innerHTML = html`<div class="split">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
     <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
   renderSet();
@@ -400,7 +399,7 @@ export default {
     const lib = await act(() => api('/api/library?scope=shared')) || {};
     chars = lib.characters || []; locs = lib.locations || [];
     scenes = ((await act(() => api('/api/library?scope=project')) || {}).items || []).filter((i) => i.kind === 'images');
-    const cid = query.get('cut'), sid = query.get('seq');
+    const cid = query.get('cut'), sid = query.get('seq'), kept = takeUnsaved('video/one');
     seq = sid ? await act(() => api('/api/doc?kind=sequences&id=' + encodeURIComponent(sid))) : null;
     if (seq && !seq.id) seq = null;
     if (cid) {   // always from disk: the sequence screen may have changed this cut meanwhile
@@ -408,7 +407,7 @@ export default {
       st = C.freshCut(d && d.id ? d : {});
       ui = freshUi();
     } else if (!st || (!cid && st.seq)) {
-      st = C.freshCut(); ui = freshUi();
+      st = C.freshCut(kept && !sid ? kept : undefined); ui = freshUi();
     }
     if (query.get('code') && !started() && !st.codes.length) st.codes = [query.get('code')];
     open = (await act(() => api('/api/docs?kind=cuts')) || []).filter((d) => !d.seq && d.id !== st.id);
@@ -431,5 +430,6 @@ export default {
     if (playing()) return;   // a video being watched is not torn down by the 3 s refresh
     renderOut();
   },
+  unsaved() { return ['video/one', st && !st.id && !st.seq ? st : null, C.freshCut()]; },
   unmount() { root = null; },
 };

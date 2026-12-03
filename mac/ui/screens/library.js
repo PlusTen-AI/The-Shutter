@@ -117,7 +117,7 @@ function render() {
   const cur = (tab === 'shared' && data && !data.error ? sharedItems(true) : items).find((x) => x.key === sel);
   const proj = S.status && S.status.settings && S.status.settings.project;
   root.innerHTML = html`<div class="split">
-    <div class="col" style="flex: 999 1 560px; min-width: 0; padding: 24px 28px 64px; gap: 16px">
+    <div class="col" style="flex: 999 1 560px; min-width: 0; padding: 32px 28px 64px 0; gap: 16px">
       <div class="row" style="justify-content: space-between">
         <div><h1 class="h1">${t('nav.library')}</h1><p class="lead">${t('lead.library')}</p></div>
         <div class="seg" role="group" aria-label="${t('lib.scope')}">
@@ -132,7 +132,7 @@ function render() {
       ${!data ? html`<div class="empty sk">${t('common.loading')}</div>` : data.error ? html`<div class="banner bad">${data.error}</div>` :
         items.length ? html`<div class="grid">${items.map(tile)}</div>` :
         html`<div class="empty">${tab === 'project' && !proj ? t('lib.noProject') : t('lib.empty')}</div>`}</div>
-    <aside class="pane-out" style="flex: 1 1 340px; max-width: 460px; background: var(--bg2)" aria-label="${t('lib.detail')}">
+    <aside class="pane-out" style="order: 2; flex: 1 1 340px; max-width: 420px; padding: 32px 0 64px 28px; border-left: 1px solid #1C1C21" aria-label="${t('lib.detail')}">
       ${cur ? (cur.c ? detailShared(cur) : detailProject(cur)) : html`<div class="empty">${t('lib.pickOne')}</div>`}</aside></div>`.__raw;
 }
 

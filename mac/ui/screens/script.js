@@ -3,7 +3,6 @@
 // sequences (one per scene: its cuts as cut docs, its first frames in the sequence; an existing one takes the edited
 // script and keeps its results), then 제작 시작 lets each run on by itself (prod.js): first frames → ● → video.
 import { S, t, html, icon, api, act, toast, poll, fmtDur } from '../app.js';
-import { sideMenu, VIDEO_MENU } from './wip.js';
 
 let root = null, sc = null, seqs = {}, picked = new Set(), mode = 'all';
 const project = () => S.status && S.status.settings && S.status.settings.project;
@@ -41,7 +40,7 @@ function renderAll() {
   const toStart = pk.filter((x) => state(x.no) === 'made');
   const why = !project() ? t('vg.needProject') : errs.length ? t('sc2.fixErrors') : !pk.length ? t('sc2.needPick') : '';
   const total = scenes.reduce((a, x) => a + x.sec, 0);
-  root.innerHTML = html`<div class="split">${sideMenu(VIDEO_MENU(), '#/video/script')}
+  root.innerHTML = html`<div class="split">
     <section class="pane-set" aria-label="${t('ch.settings')}">
       <div><div class="lbl">${t('sc2.crumb')}</div><h1 class="h1">${t('side.script')}</h1><p class="lead">${t('lead.script')}</p></div>
       <div class="sec">

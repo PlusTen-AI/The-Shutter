@@ -661,8 +661,10 @@ class H(BaseHTTPRequestHandler):
 
     def job_redo(self, q, jid):
         """"이 칸만 다시": one unit (body idx) runs again with a new seed, and every unit after it (spec.after, e.g. the
-        sheet compose) runs again too. Its result file is replaced and goes to the Mac again."""
-        idx = int(self.body().get('idx', -1))
+        sheet compose) runs again too. Its result file is replaced and goes to the Mac again. body prompt (optional,
+        session #21): that unit's sentence, edited."""
+        b = self.body()
+        idx, prompt = int(b.get('idx', -1)), b.get('prompt')
         with cv:
             u = db.execute('SELECT id, spec, state FROM units WHERE job=? AND idx=?', (jid, idx)).fetchone()
             if not u or u['state'] == 'running':
@@ -673,6 +675,8 @@ class H(BaseHTTPRequestHandler):
                 if seed is None:
                     return self.send({'error': 'unit has no seed'}, 400)
                 spec['seed'] = int(seed)
+            if isinstance(prompt, str) and prompt.strip():
+                spec['prompt'] = prompt.strip()
             spec['redo'] = spec.get('redo', 0) + 1
             spec['seed'] = spec['seed'] + 7919   # a new seed, still recorded in the unit and the result json
             db.execute("UPDATE units SET spec=?, state='pending', tries=0, error=NULL, progress=0 WHERE id=?",

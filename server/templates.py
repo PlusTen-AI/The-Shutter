@@ -21,21 +21,40 @@ SKIN_TURBO = ("Skin: clear, even, youthful complexion with a natural fine textur
 # 0.50-0.56 on good full-body panels) — so the master's clothing drops footwear (_no_footwear); the card keeps the full
 # outfit for the sheet's full-body panels. The worker checks both (pose: ankles on a master → redraw; legs < 0.45 on a
 # full-body panel → redraw).
-FRAMING = ("Framing: waist-up medium shot, the frame ends just below the hips, front view, standing straight facing the "
-           "camera, arms relaxed at {pos} sides, calm neutral expression, looking into the lens. Natural adult proportions.")
+# Session #21 (whatever the input — a turned, tilted or lowered head — the master comes out to spec): an upright,
+# symmetric front face, mouth closed, a chest-height 85mm camera and eight-heads proportions. Tested on three turned /
+# tilted / talking drama stills (studio-work tests/char 01~03): 6 of 6 upright front masters (the old wording copied the
+# tilt, the lowered gaze and the open mouth); identity against another shot of the same person about 0.05 lower on
+# average, the best of the candidates about the same.
+UPRIGHT = ("faces the camera straight on: head upright and level, not tilted, chin level, face symmetrical, both eyes level, "
+           "looking straight into the lens.")
+FRAMING = ("Framing: waist-up medium shot, the frame ends just below the hips, standing straight, shoulders level and square "
+           "to the camera, arms relaxed at {pos} sides, calm neutral expression with the mouth closed. Camera: at chest "
+           "height, straight on, 85mm portrait lens, no high or low angle, no wide-angle distortion. {prop}")
 FOOTWEAR = re.compile(r'\b(shoes?|sneakers?|trainers?|heels?|high-heeled|pumps|loafers?|boots?|sandals?|stilettos?|slippers?|'
                       r'flats|mules|slingbacks?|socks?|stockings?|tights)\b'
                       # Korean card text (UI, session #10: a Korean card kept '스니커즈' and the master came out full-body)
-                      r'|신발|운동화|스니커즈|구두|힐|부츠|샌들|슬리퍼|로퍼|펌프스|스틸레토|뮬|양말|스타킹', re.I)
+                      r'|신발|운동화|스니커즈|구두|힐|부츠|샌들|슬리퍼|로퍼|펌프스|스틸레토|뮬|양말|스타킹|단화|슈즈|작업화', re.I)
 
 
 FULL_FRAME = re.compile(r'full[ -]length|feet|shoes|toes?\b|whole body|전신|발끝', re.I)   # a frame that shows the feet
 
 
+# "no tie" / "넥타이 없음": the image model draws the noun (session #21: 2 of 2 new-template masters got a tie). A negated
+# item of the card's clothing / body text is dropped instead of passed on.
+NEGATED = re.compile(r'(없음|없이|없는|없고|빼고|제외)|^\s*(no|without)\b|\bwithout\b', re.I)
+
+
+def _clothes(text):
+    """The card's clothing / body text without its negated items (comma / semicolon separated)."""
+    parts = re.split(r'(?<=[,;])\s+', (text or '').strip().rstrip('.'))
+    return ' '.join(p for p in parts if p and not NEGATED.search(p)).rstrip(',;')
+
+
 def _no_footwear(clothing):
     """The card's clothing sentence without its footwear items (comma / semicolon separated) — for the waist-up master."""
-    parts = re.split(r'(?<=[,;])\s+', clothing.strip().rstrip('.'))
-    keep = [p for p in parts if not FOOTWEAR.search(p)]
+    parts = re.split(r'(?<=[,;])\s+', _clothes(clothing))
+    keep = [p for p in parts if p and not FOOTWEAR.search(p)]
     return ' '.join(keep).rstrip(',;') + '.' if keep else ''
 BACKGROUND = ("Background and light: plain light grey seamless studio backdrop, soft key light from the front left, gentle "
               "fill from the right, natural shadow under the chin, true-to-life colour, sharp focus on the eyes.")
@@ -54,9 +73,12 @@ DERIVE = {   # kind → scene sentence (angles near the source first, small expr
     'talk': "Same studio, light, outfit and framing. Mouth slightly open as if speaking, neutral expression, everything else unchanged.",
 }
 PHOTO_TO_REF = ("Turn the {who} in image 1 into a clean character reference photo of exactly the same person: same face, same "
-                "eye shape, eyebrows, nose, lips, jawline, face shape, hair colour and length, same skin tone. "
-                "{clothing} " + FRAMING + " " + BACKGROUND + " Keep realistic skin texture with fine pores, no airbrushing. "
-                "{Pron} must be instantly recognizable as the {who} in image 1.")
+                "eye shape and eyelids, eyebrows, nose, lips, jawline and face shape, same hair colour, length and style, same "
+                "skin tone, same age. Even if the head is turned, tilted or lowered in image 1, here {pron} " + UPRIGHT +
+                " {clothing}{body} " + FRAMING + " " + BACKGROUND + " Keep realistic skin texture with fine pores, no "
+                "airbrushing. {Pron} must be instantly recognizable as the {who} in image 1.")
+# the photo's clothes give way only when told to (session #21: 'Clothing: …' alone kept a yellow blazer)
+PHOTO_CLOTHES = "{Pron} now wears a new outfit instead of the clothes in image 1: {clothing}"
 PLACE = ("Wide establishing {kind} photo of {space}, no people. {scale}\n{body}\n"
          "Camera: eye level at standing height, 18mm wide lens, f/8, everything in sharp focus, straight vertical lines, raw photo.")
 PLACE_DERIVE = ("The same building as image 1: keep exactly the same floor, wall and ceiling materials, the same lighting, "
@@ -67,17 +89,21 @@ def _pron(o):
     f = str(o.get('gender', 'f')).lower().startswith('f')
     kid = o.get('child') in (True, 1, '1', 'true', 'True')   # 기능 13: a child is a girl / boy in every template
     return {'who': o.get('who') or (('girl' if kid else 'woman') if f else ('boy' if kid else 'man')), 'Pron': 'She' if f else 'He',
-            'pron': 'she' if f else 'he', 'pos': 'her' if f else 'his'}
+            'pron': 'she' if f else 'he', 'pos': 'her' if f else 'his',
+            'prop': 'Natural child proportions.' if kid else 'Natural adult proportions: a small head, a long neck, about eight heads tall.'}
 
 
 def char_ref(o):
     """Text → master. o: who (first line), face, hair, body, hands, clothing [, framing, background]."""
     if o.get('prompt'):
         return o['prompt']
-    lines = [o.get('who_line') or 'A clean character reference photo of %s.' % o['who'], o.get('framing') or FRAMING.format(**_pron(o))]
+    p = _pron(o)
+    lines = [o.get('who_line') or 'A clean character reference photo of %s.' % o['who'], p['Pron'] + ' ' + UPRIGHT,
+             o.get('framing') or FRAMING.format(**p)]
     for k in ('face', 'hair', 'body'):
-        if o.get(k):
-            lines.append('%s: %s' % (k.capitalize(), o[k]))
+        v = _clothes(o[k]) if k == 'body' and o.get(k) else o.get(k)
+        if v:
+            lines.append('%s: %s' % (k.capitalize(), v))
     lines.append(SKIN_TURBO if o.get('turbo') else SKIN)
     if o.get('hands'):
         lines.append('Hands: %s' % o['hands'])
@@ -93,8 +119,9 @@ def char_from_photo(o):
         return o['prompt']
     p = _pron(o)
     c = _no_footwear(o['clothing']) if o.get('clothing') else ''
-    clothing = ('Clothing: %s' % c) if c else 'Same clothing as in image 1.'
-    return PHOTO_TO_REF.format(clothing=clothing, **p)
+    clothing = PHOTO_CLOTHES.format(clothing=c, **p) if c else 'Same clothing as in image 1.'
+    b = _clothes(o.get('body'))
+    return PHOTO_TO_REF.format(clothing=clothing, body=(' Body: %s.' % b) if b else '', **p)
 
 
 # Outfit change (wardrobe, session #13): the master in a new outfit, written as the FL01_ref_v2 edit (face 0.94,
@@ -198,8 +225,8 @@ def scene_compose(o):
              o['action'],
              'Replace the plain grey studio backdrop with the room from image 2, so that %s is inside that room: behind %s '
              'are %s.' % (p['pron'], obj, o['behind'].rstrip('.'))]
-    if o.get('clothing'):
-        lines.append('Clothing, only what is in the frame: %s.' % o['clothing'].rstrip('.'))
+    if _clothes(o.get('clothing')):
+        lines.append('Clothing, only what is in the frame: %s.' % _clothes(o['clothing']))
     shot = o.get('shot', 'medium')
     lens = SCENE_LENS_BLUR if o.get('blur') and shot in SCENE_LENS_BLUR else SCENE_LENS
     lines.append(lens[shot].format(subj=obj))
@@ -219,7 +246,7 @@ def scene_compose(o):
 # scale (sitting on the sofa back), so people are seated on a wide plate and the shots are zoomed out of it (scene.zoom).
 def _people(o):
     ps = o.get('people') or [{k: o.get(k) for k in ('gender', 'child', 'who', 'frame', 'action', 'clothing')}]
-    return [(_pron(q), q.get('frame'), q['action'], q.get('clothing'), k + 2) for k, q in enumerate(ps)]
+    return [(_pron(q), q.get('frame'), q['action'], _clothes(q.get('clothing')), k + 2) for k, q in enumerate(ps)]
 
 
 def scene_plate(o):
@@ -275,7 +302,7 @@ def scene_zoom(o):
             lines.append(q['action'].rstrip('.') + '.')
         # a shot above the feet drops the footwear the plate's full-length clothing names: with the shoes in the text a
         # head-to-hips crop came out full length, face 0.39 -> 0.50 without them (session #14, drama test of scene 10)
-        clothing = q.get('clothing') if FULL_FRAME.search(o['frame']) else _no_footwear(q.get('clothing') or '')
+        clothing = _clothes(q.get('clothing')) if FULL_FRAME.search(o['frame']) else _no_footwear(q.get('clothing') or '')
         if clothing:
             lines.append('%s clothing, only what is in the frame: %s.' % (p['pos'].capitalize(), clothing.rstrip('.')))
     for k, th in enumerate(o.get('things') or []):
@@ -300,7 +327,8 @@ def sheet_panels(o):
     lock, end = FACE_LOCK.format(**p), FACE_LOCK_END.format(**p)
     light = ('Keep the %s from image 1 as exactly the same person: same face, same hair colour, length and cut, same skin '
              'tone, same body shape.' % who)
-    outfit = 'Outfit, exactly as in image 1 and complete: %s' % o.get('clothing', '')
+    c = _clothes(o.get('clothing'))
+    outfit = ('Outfit, exactly as in image 1 and complete: %s.' % c) if c else 'Outfit exactly as in image 1.'
     full = ('Same studio and light. Full-body shot from the top of the head to the soles of the shoes, standing upright, '
             'arms relaxed, the whole body visible with space above the head and below the feet, natural adult proportions '
             'about eight heads tall. ')
@@ -507,7 +535,7 @@ def swap_prompts(o, bg_image=False):
     edit redraws it)."""
     p = _pron(o)
     obj = 'her' if p['pron'] == 'she' else 'him'
-    clothing = 'Clothing: %s.' % o['clothing'].rstrip('.') if o.get('clothing') else 'The clothing comes from image 2.'
+    clothing = 'Clothing: %s.' % _clothes(o['clothing']) if _clothes(o.get('clothing')) else 'The clothing comes from image 2.'
     place = str(o.get('place') or '').strip().rstrip('.')
     if place and not bg_image:
         edit = SWAP_EDIT_PLACE.format(clothing=clothing, place=place, obj=obj, **p)

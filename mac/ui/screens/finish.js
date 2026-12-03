@@ -2,8 +2,7 @@
 // uploaded and finished here): face pass (video.face, the characters' master + sheet) → upscale (video.upscale), in
 // that order, each optional. Upscale can be turned on after the face pass is done. The draft lives on the Mac in
 // projects/<p>/work/drafts/<id>.json (screen 'finish') until 보관함에 저장 / 닫기; #/video/finish?d=<id> reopens it.
-import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, fmtDur, enter, codeLabel, codeLabelOf, isStopped, failWord } from '../app.js';
-import { sideMenu, VIDEO_MENU } from './wip.js';
+import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, fmtDur, enter, codeLabel, codeLabelOf, isStopped, failWord, takeUnsaved } from '../app.js';
 
 const SEC = { face: 5, faceLoad: 10, up: 53, upLoad: 30 };   // seconds per second of video on one node (cut.js, progress.md)
 
@@ -226,7 +225,7 @@ function renderOut() {
 }
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(VIDEO_MENU(), '#/video/finish')}
+  root.innerHTML = html`<div class="split">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
     <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
   renderSet();
@@ -303,13 +302,13 @@ export default {
     el.addEventListener('change', onChange);
     for (const ev of ['dragenter', 'dragover', 'dragleave', 'drop']) el.addEventListener(ev, onDrag);
     chars = ((await act(() => api('/api/library?scope=shared'))) || {}).characters || [];
-    const id = query.get('d');
+    const id = query.get('d'), kept = takeUnsaved('video/finish');
     if (id) {
       const d = await act(() => api('/api/doc?kind=drafts&id=' + encodeURIComponent(id)));
       st = d && d.id ? Object.assign(fresh(), d) : fresh();
       ui = freshUi();
     }
-    if (!st) { st = fresh(); ui = freshUi(); }
+    if (!st) { st = kept ? Object.assign(fresh(), kept) : fresh(); ui = freshUi(); }
     if (st.video && st.video.local && !ui.uploading) delete st.video.local;   // an object URL lives only in its page load
     await loadOpen();
     renderAll();
@@ -322,5 +321,6 @@ export default {
     if (playing()) return;   // a video being watched is not torn down by the 3 s refresh
     renderOut();
   },
+  unsaved() { return ['video/finish', st && !st.id ? st : null, fresh()]; },
   unmount() { root = null; },
 };

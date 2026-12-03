@@ -44,15 +44,17 @@ UI = os.path.join(HERE, 'ui')
 PROJECT_RE = r'[^./\\:\x00-\x1f][^/\\:\x00-\x1f]{0,59}'   # folder name: no slash, no leading dot
 LIB_KINDS = {'images': '.png', 'videos': '.mp4'}   # saved project items: projects/<p>/images/, videos/
 UPLOADS = 'uploads'   # <storage>/uploads/: uploaded originals and crops, shared by every project
-WORK = 'work'   # projects/<p>/work/: job results (adopting copies into the code folder, deletes the job folder) + screen docs
+WORK = 'work'   # projects/<p>/work/: job results (a closed job's folder goes — prune_jobs) + screen docs
 
 
 def settings():
     try:
         with open(SETTINGS) as f:
-            return dict(DEFAULTS, **dict(json.load(f), **FIXED))
+            s = dict(DEFAULTS, **dict(json.load(f), **FIXED))
     except (OSError, ValueError):
-        return dict(DEFAULTS, **FIXED)
+        s = dict(DEFAULTS, **FIXED)
+    s['project'] = s['project'] or default_project(s)   # none chosen → the default one; its folder appears on first use
+    return s
 
 
 def storage_ok(s):
@@ -274,15 +276,12 @@ def find_job_dir(s, job):
 
 
 def submit(s, job):
-    """Submit a job to the server under the current project (none yet → the default project, made and selected). No
+    """Submit a job to the server under the current project (none chosen → the default project, made on first use). No
     storage location → no new jobs (results would have nowhere to go)."""
     if not storage_ok(s):
         raise Bad('저장 위치 없음 · 새 작업은 연결된 뒤에')
     job = dict(job)
-    if not s.get('project'):
-        s['project'] = new_project(s, default_project(s))
-        write_json(SETTINGS, {k: v for k, v in s.items() if k not in FIXED})
-    job['project'] = s['project']
+    job['project'] = new_project(s, s['project'])   # the default project's folder may not be there yet
     return srv('POST', '/jobs', json.dumps(job).encode())
 
 
@@ -372,6 +371,8 @@ def delete_item(s, b):
                 if n.startswith(code + '-') and re.fullmatch(CODE_RE['characters'], n):
                     shutil.rmtree(os.path.join(os.path.dirname(d), n))
         shutil.rmtree(d)
+        if cat_of(code) == 'characters':
+            char_list_later(s)
         return
     kind, name = str(b.get('kind', '')), str(b.get('name', ''))
     if kind not in LIB_KINDS or not re.fullmatch(r'[\w.-]+', name) or not name.endswith(LIB_KINDS[kind]):
@@ -392,7 +393,7 @@ CARD = {'characters': ('who', 'face', 'hair', 'body', 'hands', 'clothing', 'name
         'locations': ('kind', 'space', 'scale', 'body', 'name'), 'props': ('name', 'what', 'desc')}
 # card keys passed as options, per job. who is the master's first line ('a beautiful Korean woman who …'), so only the
 # master gets it (the derive template says 'Keep the {who}', which needs a noun → woman/man from gender)
-CARD_OPTS = {'char.ref': ('who', 'face', 'hair', 'body', 'hands', 'clothing', 'gender', 'child'), 'char.from_photo': ('clothing', 'gender', 'child'),
+CARD_OPTS = {'char.ref': ('who', 'face', 'hair', 'body', 'hands', 'clothing', 'gender', 'child'), 'char.from_photo': ('clothing', 'body', 'gender', 'child'),
              'char.derive': ('gender', 'child'), 'place.anchor': CARD['locations'], 'place.derive': (),
              'char.sheet': ('gender', 'child', 'clothing'), 'video.swap': ('gender', 'child', 'clothing'),
              'prop.ref': ('what', 'desc'), 'prop.derive': ('what',)}
@@ -468,6 +469,95 @@ def list_codes(s, cat):
     return out
 
 
+# ---- characters/목록.md + 목록.jpg: every registered character on one page (session #22 — opening them one by one
+# to see who is who was slow). Rewritten in the background after 등록, a card save and a delete; a small face picture per
+# master (_thumb_<master>.jpg in the code folder, made once — images() only reads <code>_<kind>_vN.png) ----
+LIST_RANKS = (('L', '주연급'), ('S', '조연'), ('E', '엑스트라'))
+LIST_FONTS = ['/opt/shutter/fonts/Pretendard-Bold.otf', os.path.join(HERE, '..', 'engine', 'fonts', 'Pretendard-Bold.otf'),
+              '/System/Library/Fonts/AppleSDGothicNeo.ttc']
+list_lock = threading.Lock()
+
+
+def list_thumb(d, master):
+    """The master's face part as a small jpg (made once per master version) → its file name, or None without Pillow."""
+    name = '_thumb_%s.jpg' % master[:-4]
+    path = os.path.join(d, name)
+    if not os.path.isfile(path):
+        if not Image:
+            return None
+        with Image.open(os.path.join(d, master)) as im:   # waist-up 2:3 master: head and shoulders are the top part
+            w, h = im.size
+            im.convert('RGB').crop((int(w * .14), int(h * .02), int(w * .86), int(h * .02 + w * .9))).resize((240, 300), Image.LANCZOS) \
+                .save(path + '.part.jpg', quality=85)
+        os.replace(path + '.part.jpg', path)
+    return name
+
+
+def char_list(s):
+    with list_lock:
+        root = os.path.join(s['storage'], 'characters')
+        cs = [c for c in list_codes(s, 'characters') if c['master']]
+        outfits = {}
+        for c in cs:
+            if base_of(c['code']) != c['code']:
+                outfits.setdefault(base_of(c['code']), []).append(c['code'])
+        cell = lambda v: str(v).replace('|', '/').replace('\n', ' ').strip()
+        md = ['# 캐릭터 목록', '', '등록·카드 저장·지우기 때마다 새로 써짐(직접 고치지 말 것). 얼굴만 한 장으로: [목록.jpg](목록.jpg)', '']
+        groups = []
+        for r, title in LIST_RANKS:
+            group = [c for c in cs if base_of(c['code']) == c['code'] and c['code'][1] == r]
+            if not group:
+                continue
+            md += ['## %s (%s) — %d명' % (title, r, len(group)), '', '| 대표 | 코드 · 이름 | 나이 | 생김새 · 옷 |', '|---|---|---|---|']
+            groups.append((title, []))
+            for c in group:
+                code, card, d = c['code'], c['card'], os.path.join(root, c['code'])
+                th = list_thumb(d, c['master'])
+                sheet = latest(d, code, 'sheet')
+                pic = '[<img src="%s/%s" width="120">](%s/%s)' % (code, th or c['master'], code, c['master'])
+                looks = ['%s: %s' % (k, cell(card[f])) for k, f in (('얼굴', 'face'), ('머리', 'hair'), ('체형', 'body'), ('옷', 'clothing'))
+                         if str(card.get(f, '')).strip()]
+                if sheet:
+                    looks.append('[시트](%s/%s)' % (code, os.path.basename(sheet)))
+                if outfits.get(code):
+                    looks.append('옷장: ' + ', '.join(outfits[code]))
+                md.append('| %s | **%s**<br>%s | %s | %s |' % (pic, code, cell(card.get('name', '')), cell(card.get('age', '')), '<br>'.join(looks)))
+                groups[-1][1].append((os.path.join(d, th) if th else None, ' '.join(x for x in (code, cell(card.get('name', '')), cell(card.get('age', ''))) if x)))
+            md.append('')
+        with open(os.path.join(root, '목록.md.part'), 'w') as f:
+            f.write('\n'.join(md))
+        os.replace(os.path.join(root, '목록.md.part'), os.path.join(root, '목록.md'))
+        if not Image or not groups:
+            return
+        from PIL import ImageDraw, ImageFont
+        font = next((ImageFont.truetype(f, 20) for f in LIST_FONTS if os.path.isfile(f)), None) or ImageFont.load_default()
+        cols, tw, th_, lab, head, gap = 8, 240, 300, 34, 46, 6
+        rows = sum((len(g) + cols - 1) // cols for _, g in groups)
+        sheet = Image.new('RGB', (cols * (tw + gap) - gap, len(groups) * head + rows * (th_ + lab + gap)), (18, 18, 18))
+        dr, y = ImageDraw.Draw(sheet), 0
+        for title, g in groups:
+            dr.text((8, y + 10), '%s %d명' % (title, len(g)), font=font, fill=(230, 230, 230))
+            y += head
+            for i, (path, label) in enumerate(g):
+                x, yy = (i % cols) * (tw + gap), y + (i // cols) * (th_ + lab + gap)
+                if path:
+                    with Image.open(path) as t:
+                        sheet.paste(t.convert('RGB'), (x, yy))
+                dr.text((x + 6, yy + th_ + 5), label, font=font, fill=(240, 240, 240))
+            y += ((len(g) + cols - 1) // cols) * (th_ + lab + gap)
+        sheet.save(os.path.join(root, '목록.part.jpg'), quality=85)
+        os.replace(os.path.join(root, '목록.part.jpg'), os.path.join(root, '목록.jpg'))
+
+
+def char_list_later(s):
+    def run():
+        try:
+            char_list(s)
+        except Exception as e:   # the list is a convenience: never fail the 등록 / card save for it
+            print('char_list:', repr(e), flush=True)
+    threading.Thread(target=run, daemon=True).start()
+
+
 def base_of(code):
     """FL01-suit → FL01 (an outfit's character); other codes as they are."""
     return code.split('-')[0]
@@ -514,6 +604,8 @@ def save_card(s, b):
             if card.get('extra'):
                 card['who'] += ', ' + card['extra']
     write_json(os.path.join(d, 'card.json'), card)
+    if cat == 'characters' and latest(d, code, MASTER[cat]):   # a registered one's card changed: the list too
+        char_list_later(s)
     return card
 
 
@@ -622,6 +714,8 @@ def finish_character(s, b, register):
         os.remove(session_path(s, code))
     if not register and not images(d, code):
         shutil.rmtree(d)   # nothing was registered: the card-only folder made by 시작 goes
+    if register and cat_of(code) == 'characters':
+        char_list_later(s)
     return saved
 
 
@@ -1486,18 +1580,53 @@ def sync_once():
         status['waiting'] -= 1
         print('saved %s/%s' % (f['job'], f['name']), flush=True)
     code, b = srv('GET', '/jobs?unrecorded=1&limit=100')
+    closed = False
     for j in json.loads(b) if code == 200 else []:   # each ended job's full record next to its results (job.json)
         d = job_dir(s, j['id'], j.get('project'))
         os.makedirs(d, exist_ok=True)
         write_json(os.path.join(d, 'job.json'), j)
         srv('POST', '/jobs/%s/recorded' % j['id'], b'{}')
+        closed = closed or bool(j.get('closed'))
+    if closed or time.time() - status.get('pruned', 0) > PRUNE_EVERY:
+        prune_jobs(s)
+        status['pruned'] = time.time()
     status['last_sync'] = time.time()
+
+
+PRUNE_EVERY = 600   # s: the sweep also runs on its own, for a job whose session / doc let go of it after it closed
+
+
+def prune_jobs(s):
+    """Closed jobs' folders go (session #22: they only ever hold finished work — what was kept is already in the
+    code folder or the 보관함 with its settings json, the rest was dropped). Kept: open jobs, and any job a character /
+    location / prop session or a screen doc (cut, sequence, draft, film) still names."""
+    root, refs = s['storage'], []
+    for cat in CODE_RE:
+        d = os.path.join(root, cat)
+        refs += [os.path.join(d, c, 'session.json') for c in (os.listdir(d) if os.path.isdir(d) else [])]
+    for p in projects(s):
+        for kind in DOC_KINDS:
+            d = os.path.join(root, 'projects', p, WORK, kind)
+            refs += [os.path.join(d, n) for n in (os.listdir(d) if os.path.isdir(d) else []) if n.endswith('.json')]
+    used = ''
+    for f in refs:
+        try:
+            with open(f, errors='replace') as fh:
+                used += fh.read()
+        except OSError:
+            pass
+    for p in projects(s):
+        r = os.path.join(root, 'projects', p, WORK, 'jobs')
+        for jid in os.listdir(r) if os.path.isdir(r) else []:
+            j = read_json(os.path.join(r, jid, 'job.json'))
+            if j and j.get('closed') and jid not in used:
+                shutil.rmtree(os.path.join(r, jid), ignore_errors=True)
 
 
 def records(s, q='', project=None, limit=300, every=False):
     """The 기록 tab: the job.json files under the storage location (all projects, or one) from the last record_days
-    (settings, default 30 — session #10: the list need not go back far; files are never deleted for it), newest
-    first, filtered by a text match on the id, type, codes, seeds and options."""
+    (settings, default 30 — session #10: the list need not go back far), newest first, filtered by a text match
+    on the id, type, codes, seeds and options. A closed job's folder goes (prune_jobs), so its record goes with it."""
     if not storage_ok(s):
         return []
     since = 0 if every else time.time() - float(s.get('record_days') or 30) * 86400
@@ -1686,8 +1815,8 @@ class H(BaseHTTPRequestHandler):
             for k, v in json.loads(self.read_body()).items():
                 if k in DEFAULTS and k not in FIXED and type(v) is type(DEFAULTS[k]):
                     s[k] = v.strip() if isinstance(v, str) else v
-            if s['project'] and s['project'] not in projects(s):
-                s['project'] = ''
+            if s['project'] not in projects(s):
+                s['project'] = default_project(s)
             write_json(SETTINGS, {k: v for k, v in s.items() if k not in FIXED})
             return self.reply(200, dict(s, storage_ok=storage_ok(s), projects=projects(s)))
         if p == '/api/assets':

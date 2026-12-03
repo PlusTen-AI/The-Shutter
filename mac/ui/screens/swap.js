@@ -1,6 +1,6 @@
 // 영상 바꾸기: one screen (design §11) — settings left (원본 · 사람 · 배경 · 마무리), results right (나누기 · 경계 ·
 // 구간 · 마무리) filled in place from the video.swap job's units. #/swap?job=<id> reopens a job.
-import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, codeLabel, isStopped, unitStopped, failWord } from '../app.js';
+import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, codeLabel, isStopped, unitStopped, failWord, takeUnsaved } from '../app.js';
 
 const SEG_MIN = 25;       // one 4~5 s segment on one node, H3 8+4 incl. its boundary share (5 s test: 27 min, session #10;
                          // 29 s = 7 segments on C·D: 91 min, session #7)
@@ -25,6 +25,7 @@ const srcSec = () => {
   const a = Number(st.start) || 0, b = st.end !== '' ? Number(st.end) : total;
   return Math.max(0, b - a);
 };
+const baseOf = (code) => { const c = chars.find((x) => x.code === code); return (c && c.card && c.card.of) || code; };   // an outfit's character
 const hasSheet = (code) => { const c = chars.find((x) => x.code === code); return !!c && c.images.some((i) => i.kind === 'sheet'); };
 
 function problems() {
@@ -167,7 +168,10 @@ function renderSet() {
             <select class="in" data-person="${i}" data-f="to" style="flex: 1 1 0; min-width: 0" aria-label="${t('sw.to2')}" ${lock ? 'disabled' : ''}>
               ${opts.map(([val, label]) => html`<option value="${val}" ${val === p.to ? 'selected' : ''}>${label}</option>`)}</select>
             ${lock || st.people.length < 2 ? '' : html`<button type="button" class="ib m" data-act="delPerson" data-i="${i}" aria-label="${t('sw.delPerson')}" title="${t('sw.delPerson')}">${icon('x', 14)}</button>`}</div>
-          <input class="in" data-person="${i}" data-f="desc" value="${p.desc}" placeholder="${t('sw.descPh')}" ${lock ? 'disabled' : ''}></div>`)}</div>
+          <input class="in" data-person="${i}" data-f="desc" value="${p.desc}" placeholder="${t('sw.descPh')}" ${lock ? 'disabled' : ''}>
+          ${lock ? '' : html`<div class="row" style="gap: 6px">
+            <a class="btn add" href="#/image/character?new=photo&back=swap&p=${i}">${icon('plus', 14)}${t('sw.newChar')}</a>
+            ${p.to !== 'keep' ? html`<a class="btn add" href="#/image/character?code=${encodeURIComponent(baseOf(p.to))}&outfit=new&back=swap&p=${i}">${t('sw.newOutfit')}</a>` : ''}</div>`}</div>`)}</div>
       ${lock ? '' : html`<button type="button" class="btn add" data-act="addPerson">${icon('plus', 14)}${t('sw.addPerson')}</button>`}
       <span class="sub" style="color: ${swapped().length > 2 ? 'var(--bad-fg)' : 'var(--fg4)'}">${pathNote()}</span>
       ${swapped().length === 2 ? html`<div class="row" style="gap: 8px"><span class="lbl">${t('sw.taller')}</span>
@@ -409,7 +413,11 @@ function onChange(e) {
 export default {
   async mount(el, { query }) {
     root = el;
-    if (!st) { st = fresh(); ui = freshUi(); }
+    const kept = takeUnsaved('swap');
+    if (!st) {
+      st = kept ? Object.assign(fresh(), kept) : fresh(); ui = freshUi();
+      if (st.video) st.video = st.video.rel ? Object.assign(st.video, { url: filesUrl(st.video.rel) }) : null;   // an object URL lives only in its page load
+    }
     el.addEventListener('click', onClick);
     el.addEventListener('input', onInput);
     el.addEventListener('change', onChange);
@@ -426,7 +434,10 @@ export default {
         if (a && a.rel) st.video.rel = a.rel;
       }
     }
-    if (query.get('code') && !st.job) st.people[0].to = query.get('code');
+    if (query.get('code') && !st.job) {   // from 캐릭터 (registered there for this swap) or 보관함
+      st.people[Math.min(Number(query.get('p')) || 0, st.people.length - 1)].to = query.get('code');
+      history.replaceState(null, '', '#/swap');
+    }
     await refresh();
     renderAll();
   },
@@ -438,5 +449,6 @@ export default {
     if ([...root.querySelectorAll('[data-out] video')].some((v) => !v.paused && !v.ended)) return;
     renderOut();
   },
+  unsaved() { return ['swap', st && !st.job ? st : null, fresh()]; },
   unmount() { root = null; },
 };

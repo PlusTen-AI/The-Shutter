@@ -1,9 +1,8 @@
 // 이미지 › 생성 (image.t2i) / 편집 (image.edit) — two panes (design §11): settings left, candidates right. Candidates:
 // ☆ save many (→ this project's 장면 on 보관함에 저장 / 닫기), "편집에 쓰기" puts one into 편집 as image 1. The draft
 // lives in projects/<p>/work/drafts/<id>.json until 보관함에 저장 / 닫기; #/image/gen?d=<id> reopens it.
-import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, jobBase, fmtDur, enter, isStopped, failWord, failColor } from '../app.js';
+import { S, t, html, icon, api, srv, act, toast, poll, filesUrl, jobFileUrl, jobBase, fmtDur, enter, isStopped, failWord, failColor, takeUnsaved, sumBar, editHead, splitCls, clip } from '../app.js';
 import { defaults, cfgFields, cfgInput, cfgOpts, cfgX } from '../models.js';
-import { sideMenu, IMAGE_MENU } from './wip.js';
 
 const ASPECTS = ['1:1', '2:3', '3:2', '9:16', '16:9'];
 const tileRatio = () => st.aspect === 'src' ? '1' : st.aspect.replace(':', ' / ');   // tiles in the picked shape
@@ -12,7 +11,7 @@ const MAX_REFS = 3;
 
 let root = null, screen = 'gen', st = null, lib = { scenes: [], chars: [], locs: [] }, open = [], ui = {};
 const drafts = {};   // screen → the draft in memory
-const freshUi = () => ({ adv: false, pick: false, askClose: false, uploading: false });
+const freshUi = () => ({ adv: false, pick: false, askClose: false, uploading: false, inEdit: false });
 
 function fresh(scr) {
   const d = defaults('qi21');
@@ -22,7 +21,7 @@ function fresh(scr) {
 
 // ---- derived ----
 const jobOf = (id) => S.jobs.find((j) => j.id === id) || null;
-const key = () => JSON.stringify([st.prompt.trim(), st.refs.map((r) => r.rel), st.aspect, Number(st.mp), Number(st.steps), cfgOpts(st)]);
+const key = () => JSON.stringify([st.prompt.trim(), st.refs.map((r) => [r.rel, r.role || '']), st.aspect, Number(st.mp), Number(st.steps), cfgOpts(st)]);
 const started = () => st.jobs.length > 0;
 const active = () => st.jobs.map((x) => jobOf(x.job)).some((j) => j && (j.state === 'pending' || j.state === 'running'));
 const rel = (j, name) => jobBase(j) + '/' + name;
@@ -69,13 +68,14 @@ async function generate() {
   if (pr.length) return toast(pr[0], true);
   const k = key();
   const used = st.jobs.filter((x) => x.key === k).reduce((a, x) => a + (x.n || 0), 0);
-  const o = { prompt: st.prompt.trim(), count: st.cands, seed: Number(st.seed) + used, steps: st.steps,
+  const o = { prompt: [screen === 'edit' ? rolePrefix() : '', st.prompt.trim()].filter(Boolean).join(' '), count: st.cands, seed: Number(st.seed) + used, steps: st.steps,
     asset_kind: st.title.trim() || t('side.' + screen) };
   if (st.aspect !== 'src') Object.assign(o, { aspect: st.aspect, mp: st.mp });
   Object.assign(o, cfgOpts(st));
   const r = await act(() => api('/api/image', { type: screen === 'edit' ? 'image.edit' : 'image.t2i', images: st.refs.map((x) => x.rel), options: o }));
   if (!r) return;
   st.jobs.push({ job: r.id, key: k, n: Number(st.cands) });
+  ui.inEdit = false;   // the new candidates show; the input folds to its line
   await save();
   await poll();
   renderAll();
@@ -125,35 +125,45 @@ export function libraryPicker(l, title) {   // shared with the scene screen: pro
     ${group(t('lib.kind.characters'), chars)}
     ${group(t('lib.kind.locations'), l.locs.filter((x) => x.master).map((x) => ({ rel: `locations/${x.code}/${x.master}`, name: x.code })))}</div>`;
 }
+// 편집: each picture gets a role; the instruction may name it by the role and the system tells the model which image is
+// which (session #21 — 'image 1 · 2 · 3' was the user's job)
+const ROLES = [['person', '인물'], ['place', '장소'], ['clothes', '옷'], ['object', '물건'], ['other', '기타']];
+const ROLE_EN = { person: 'the person', place: 'the location (background)', clothes: 'the clothes', object: 'the object', other: 'a reference' };
+const rolePrefix = () => st.refs.map((r, i) => r.role ? `Image ${i + 1} is ${ROLE_EN[r.role]} (${t('ig.role.' + r.role)}).` : '').filter(Boolean).join(' ');
 function renderSet() {
   const el = root && root.querySelector('[data-set]');
   if (!el) return;
   const edit = screen === 'edit';
-  const n = Number(st.cands);
-  const pr = problems();
+  const inputing = !started();
   el.innerHTML = html`
-    <div><div class="lbl">${t('ig.crumb')}</div><h1 class="h1">${st.title || t('side.' + screen)}</h1><p class="lead">${t('lead.' + screen)}</p></div>
-    ${!started() && open.length ? html`<div class="row" style="gap: 6px"><span class="sub">${t('ch.inProgress')}</span>
-      ${open.map((d) => html`<a class="chip" href="#/image/${screen}?d=${d.id}" style="display: inline-flex; align-items: center; text-decoration: none">${d.title || d.prompt.slice(0, 14) || d.id}</a>`)}</div>` : ''}
+    ${inputing ? html`<div class="row" style="justify-content: space-between; align-items: flex-start; gap: 12px">
+      <div><h1 class="h1">${st.title || t('side.' + screen)}</h1><p class="lead">${t('lead2.' + screen)}</p></div>
+      <div class="topact" data-actions></div></div>
+    ${open.length ? html`<div class="row" style="gap: 6px"><span class="sub">${t('ch.inProgress')}</span>
+      ${open.map((d) => html`<a class="chip" href="#/image/${screen}?d=${d.id}" style="display: inline-flex; align-items: center; text-decoration: none">${d.title || d.prompt.slice(0, 14) || d.id}</a>`)}</div>` : ''}` : editHead()}
     <div class="sec">
-      <label class="field">${t('vg.title')}<input class="in" data-k="title" value="${st.title}" placeholder="${t('ig.titlePh')}"></label>
-      ${edit ? html`<div class="field">${t('ig.images')} <span class="sub">${t('ig.imagesNote')}</span>
-        <div class="row" style="gap: 8px; align-items: stretch">${st.refs.map((r, i) => html`
-          <div class="ph" style="width: 96px; height: 96px"><img src="${filesUrl(r.rel)}" alt="${r.name}" style="object-fit: contain">
-            <span class="mono" style="position: absolute; left: 4px; top: 4px; padding: 0 6px; border-radius: 5px; background: #0E0E10CC; font-size: 11px">${i + 1}</span>
-            <button type="button" class="ib" data-act="delRef" data-i="${i}" aria-label="${t('vg.remove')}" title="${t('vg.remove')}" style="position: absolute; right: 3px; top: 3px; width: 24px; height: 24px; background: #16161AE6">${icon('x', 12)}</button></div>`)}
-          ${st.refs.length < MAX_REFS ? html`<button type="button" class="slot" data-act="pick" aria-expanded="${ui.pick}" style="width: 96px; height: 96px">${icon('plus', 16)}<span>${ui.uploading ? t('common.loading') : t('vg.fromLib')}</span></button>` : ''}</div></div>
+      ${edit ? html`<div class="field">${t('ig.images2')} <span class="sub">${t('ig.imagesNote2')}</span>
+        <div class="row" style="gap: 10px; align-items: flex-start">${st.refs.map((r, i) => html`
+          <div class="col" style="gap: 6px; width: 120px">
+            <div class="ph" style="width: 120px; height: 120px"><img src="${filesUrl(r.rel)}" alt="${r.name}" style="object-fit: contain">
+              <button type="button" class="ib" data-act="delRef" data-i="${i}" aria-label="${t('vg.remove')}" title="${t('vg.remove')}" style="position: absolute; right: 3px; top: 3px; width: 24px; height: 24px; background: #16161AE6">${icon('x', 12)}</button></div>
+            <select class="in" data-role="${i}" style="min-height: 32px; font-size: 13px" aria-label="${t('ig.role')}">
+              <option value="" ${r.role ? '' : 'selected'}>${t('ig.roleNone')}</option>
+              ${ROLES.map(([v]) => html`<option value="${v}" ${r.role === v ? 'selected' : ''}>${t('ig.role.' + v)}</option>`)}</select></div>`)}
+          ${st.refs.length < MAX_REFS ? html`<button type="button" class="slot" data-act="pick" aria-expanded="${ui.pick}" style="width: 120px; height: 120px">${icon('plus', 16)}<span>${ui.uploading ? t('common.loading') : t('vg.fromLib')}</span></button>` : ''}</div></div>
         ${ui.pick ? libraryPicker(lib, t('ig.pickImage', { n: st.refs.length + 1 })) : ''}` : ''}
-      <label class="field">${edit ? t('ig.instruction') : t('vg.prompt')}<textarea class="in" rows="6" data-k="prompt" placeholder="${edit ? t('ig.editPh') : t('ig.genPh')}">${st.prompt}</textarea></label></div>
+      <label class="field">${edit ? t('ig.instruction') : t('ig.what')}<textarea class="in big" data-k="prompt" placeholder="${edit ? t('ig.editPh2') : t('ig.genPh')}">${st.prompt}</textarea></label>
+      <div class="field">${t('ig.size')}${seg('aspect', (edit ? [['src', t('ig.srcSize')]] : []).concat(ASPECTS.map((a) => [a, a])), st.aspect, t('ig.size'), 'fill')}</div></div>
     <div class="sec">
-      <div class="field">${t('ig.size')}${seg('aspect', (edit ? [['src', t('ig.srcSize')]] : []).concat(ASPECTS.map((a) => [a, a])), st.aspect, t('ig.size'), 'fill')}</div>
-      ${st.aspect !== 'src' ? html`<div class="field">${t('def.mp')}${seg('mp', [[1, t('def.mp.1')], [4, t('def.mp.4')]], st.mp, t('def.mp'))}</div>` : html`<span class="sub">${t('ig.srcNote')}</span>`}
-      <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}<span class="sub">${t('ch.candsNote')}</span>
-        <div class="grow"></div><button type="button" class="ib m" data-act="adv" aria-expanded="${ui.adv}" aria-label="${t('ch.adv')}" title="${t('ch.adv')}">${icon('sliders')}</button></div>
-      ${ui.adv ? html`<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; padding: 12px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px">
-        <label class="field">${t('ch.seed')}<input class="in mono" data-k="seed" inputmode="numeric" value="${st.seed}"></label>
-        <label class="field">${t('def.steps')}<input class="in mono" data-k="steps" inputmode="numeric" value="${st.steps}"></label>
-        ${cfgFields(st)}</div>` : ''}</div>`.__raw;
+      <button type="button" class="btn ghost" data-act="adv" aria-expanded="${ui.adv}" style="align-self: flex-start; min-height: 32px; padding: 0 10px">${t('ch.adv')} ${icon('down', 12)}</button>
+      ${ui.adv ? html`<div class="col" style="gap: 12px; padding: 12px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px">
+        <label class="field">${t('ig.titleOpt')}<input class="in" data-k="title" value="${st.title}" placeholder="${t('ig.titlePh')}"></label>
+        <div class="row" style="gap: 10px"><span class="lbl">${t('ch.cands')}</span>${seg('cands', [[1, '1'], [2, '2'], [4, '4']], st.cands, t('ch.cands'))}</div>
+        ${st.aspect !== 'src' ? html`<div class="field">${t('def.mp')}${seg('mp', [[1, t('def.mp.1')], [4, t('def.mp.4')]], st.mp, t('def.mp'))}</div>` : ''}
+        <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px">
+          <label class="field">${t('ch.seed')}<input class="in mono" data-k="seed" inputmode="numeric" value="${st.seed}"></label>
+          <label class="field">${t('def.steps')}<input class="in mono" data-k="steps" inputmode="numeric" value="${st.steps}"></label>
+          ${cfgFields(st)}</div></div>` : ''}</div>`.__raw;
   renderActions();
 }
 // the main action, top right of the results pane (session #14): the note (what is missing · estimate), then the button
@@ -173,7 +183,7 @@ function tile(c, i) {
   const sv = isSaved(c);
   return html`<div class="col ${enter('ig:' + c.job + '/' + c.name)}" style="gap: 6px; padding: 8px; background: var(--bg2); border: 1px solid #24242A; border-radius: 10px; ${c.old ? 'opacity: .45' : ''}">
     <a class="ph" href="${c.url}" target="_blank" style="display: block; aspect-ratio: ${tileRatio()}"><img src="${c.url}" alt="" loading="lazy" style="object-fit: contain">
-      <span class="mono" style="position: absolute; left: 6px; top: 6px; padding: 1px 7px; border-radius: 6px; background: #0E0E10CC; font-size: 11px; color: var(--fg2)">seed ${c.seed}${c.old ? ' · ' + t('vg.st.old') : ''}</span></a>
+      ${c.old ? html`<span class="mono" style="position: absolute; left: 6px; top: 6px; padding: 1px 7px; border-radius: 6px; background: #0E0E10CC; font-size: 11px; color: var(--fg2)">${t('vg.st.old')}</span>` : ''}</a>
     <div class="row" style="gap: 2px">
       <button type="button" class="ib m" data-act="star" data-i="${i}" aria-pressed="${sv}" aria-label="${t('ch.saveCand')}" title="${t('ch.saveCand')}">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="${sv ? '#FACC15' : 'none'}" stroke="${sv ? '#FACC15' : 'currentColor'}" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg></button>
@@ -190,6 +200,8 @@ function renderOut() {
   const pct = runs.length ? Math.round(runs.reduce((a, c) => a + (c.run ? c.pct : 0), 0) / runs.length) : 0;
   const stage = t(screen === 'edit' ? 'side.edit' : 'vg.gen');
   el.innerHTML = html`
+    ${started() ? sumBar({ title: st.title || t('side.' + screen), thumbs: st.refs.map((r) => filesUrl(r.rel)),
+      parts: [clip(st.prompt, 90), st.aspect === 'src' ? t('ig.srcSize') : st.aspect], editing: ui.inEdit }) : ''}
     <div class="row" style="min-height: 40px; justify-content: space-between">
       <span class="row" style="gap: 8px; min-height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 999px; background: #131316; font-size: 13px">
         <span class="dot ${run ? 'busy' : started() ? 'ok' : ''}"></span>${stage}<span class="sub mono">${run ? pct + '%' : started() ? t('ch.st.done') : t('ch.st.wait')}</span></span>
@@ -198,7 +210,7 @@ function renderOut() {
     ${failed.length ? html`<div class="row banner ${failed.every(isStopped) ? 'warn' : 'bad'}" role="status" style="justify-content: space-between"><span>${t(failed.every(isStopped) ? 'vg.stoppedN' : 'vg.failedN', { n: failed.length })}</span>
       <button type="button" class="btn p" data-act="resume" style="min-height: 34px">${icon('play', 12)}${t('jobs.resume')}</button></div>` : ''}
     <section class="card">
-      <div class="row"><span class="num">1</span><h2 class="h2">${stage}</h2><span class="sub mono">Qwen-Image 2.1 · ${t('ch.candN', { n: cs.filter((c) => c.url && !c.old).length })}</span></div>
+      <div class="row"><span class="num">1</span><h2 class="h2">${stage}</h2><span class="sub mono">${t('ch.candN', { n: cs.filter((c) => c.url && !c.old).length })}</span></div>
       <p class="sub" style="margin: 6px 0 0 38px">${t('ig.rule')}</p>
       ${cs.length ? html`<div class="grid" style="margin-top: 14px; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr))">${cs.map(tile)}</div>` : ''}
     </section>
@@ -212,7 +224,7 @@ function renderOut() {
 }
 function renderAll() {
   if (!root) return;
-  root.innerHTML = html`<div class="split">${sideMenu(IMAGE_MENU(), '#/image/' + screen)}
+  root.innerHTML = html`<div class="${splitCls(started(), ui.inEdit)}">
     <section class="pane-set" data-set aria-label="${t('ch.settings')}"></section>
     <main class="pane-out" data-out aria-label="${t('ch.results')}"></main></div>`.__raw;
   renderSet();
@@ -232,6 +244,7 @@ async function onClick(e) {
     case 'delRef': st.refs.splice(Number(d.i), 1); renderSet(); renderOut(); return saveSoon();
     case 'adv': ui.adv = !ui.adv; return renderSet();
     case 'go': return generate();
+    case 'inEdit': ui.inEdit = !ui.inEdit; return renderAll();
     case 'star': {
       const c = cands()[Number(d.i)];
       st.saved = isSaved(c) ? st.saved.filter((x) => !(x.job === c.job && x.name === c.name)) : st.saved.concat([{ job: c.job, name: c.name }]);
@@ -266,6 +279,10 @@ function onInput(e) {
 }
 function onChange(e) {
   if (e.target.dataset.file === 'ref' && e.target.files[0]) upload(e.target.files[0]);
+  if (e.target.dataset.role !== undefined) {   // a picture's role (편집)
+    st.refs[Number(e.target.dataset.role)].role = e.target.value || null;
+    renderActions(); if (started()) renderOut(); saveSoon();
+  }
 }
 async function loadOpen() {
   open = (await act(() => api('/api/docs?kind=drafts')) || []).filter((d) => d && d.screen === screen && d.id !== st.id);
@@ -278,12 +295,12 @@ export default {
     el.addEventListener('click', onClick);
     el.addEventListener('input', onInput);
     el.addEventListener('change', onChange);
-    const id = query.get('d');
+    const id = query.get('d'), kept = takeUnsaved('image/' + screen);
     if (id) {
       const d = await act(() => api('/api/doc?kind=drafts&id=' + encodeURIComponent(id)));
       drafts[screen] = d && d.id ? Object.assign(fresh(screen), d) : fresh(screen);
     }
-    st = drafts[screen] = drafts[screen] || fresh(screen);
+    st = drafts[screen] = drafts[screen] || (kept ? Object.assign(fresh(screen), kept) : fresh(screen));
     ui = freshUi();
     if (screen === 'edit') {
       const shared = (await act(() => api('/api/library?scope=shared'))) || {};
@@ -298,5 +315,6 @@ export default {
     if (String(started()) !== root.dataset.started) { root.dataset.started = String(started()); renderSet(); }   // the button label
     renderOut();
   },
+  unsaved() { return ['image/' + screen, st && !st.id ? st : null, fresh(screen)]; },
   unmount() { root = null; },
 };

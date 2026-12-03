@@ -66,7 +66,7 @@ one node, estimate).
 
 - One Docker image. The main node runs the job queue server, a worker and the UI; every other node runs a worker.
 - Models: Qwen-Image 2.1 (images, characters, scenes), MiniMax H3 (reference-to-video and person swap with
-  Singularity v1.3 + turbo LoRA; pi-H3 2/4-step for drama shots), LTX-2.5 (image-to-video), SeedVR2 7B (upscale),
+  Singularity v1.3 + turbo LoRA; pi-H3 1.5 2/4-step for drama shots), LTX-2.5 (image-to-video), SeedVR2 7B (upscale),
   Qwen3-TTS + Seed-VC (voices).
 - Weights live in one folder in ComfyUI's layout (`diffusion_models/`, `text_encoders/`, `vae/`, `loras/` …),
   mounted read-only. LoRAs and the pi-H3 adapter are merged at load exactly as ComfyUI computes them, so the folder
